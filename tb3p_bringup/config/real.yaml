@@ -1,0 +1,119 @@
+# tb3p 실제 로봇 설정 (초안, 2026-12-19)
+#
+# 시뮬레이션과 다른 값만 모은 "실제 오버레이"입니다.
+# - 아직 어떤 launch/스크립트도 이 파일을 읽지 않습니다. 실제 launch를 만들 때 여기서 값을 가져갑니다.
+# - 측정값은 날짜와 측정 위치를 함께 적습니다. 시뮬레이션과의 차이는 docs/sim_to_real.md에 기록합니다.
+# - 센서 장착 위치(xyz/rpy)는 여기 두지 않습니다. URDF는 하나뿐이고 tb3p_description/config/calibration.yaml이 정합니다.
+
+# ===== 컴퓨터 구성 =====
+# ROS_DOMAIN_ID 30 (TurtleBot3 기본값). 개발 PC는 이 값을 .bashrc가 아니라 로봇용 터미널에서만 설정
+# (시뮬레이션은 기본 도메인 0을 쓰므로 섞이지 않게)
+computers:
+  rpi:
+    hostname: tb3-rpi
+    board: Raspberry Pi 4 (4GB)
+    os: Ubuntu 24.04.5 Server
+    ros: jazzy (ros-base)
+    runs:                        # turtlebot3_bringup robot.launch.py
+      - turtlebot3_node          # OpenCR (펌웨어 burger V230127R1), /imu, /battery_state, /joint_states
+      - diff_drive_controller    # /odom, TF odom→base_footprint (use_imu: true → 방향에 자이로 사용)
+      - lidar_node               # coin_d4_driver, LDS_MODEL=LDS-03, /scan
+      - robot_state_publisher    # TurtleBot3 기본 burger URDF ← tb3p URDF와 충돌 (open_decisions 1)
+  jetson:
+    hostname: tb3-jetson
+    board: Jetson Orin Nano 8GB Developer Kit Super
+    os: JetPack 7.2.1 (Jetson Linux r39.2.1, Ubuntu 24.04.4), nvidia-jetpack 7.2.2, CUDA 13.2
+    ros: jazzy (ros-base)
+    runs:
+      - realsense2_camera        # realsense-ros 4.59.1 소스 빌드
+    workspaces: [~/realsense_ws, ~/tb3_ws]   # tb3_ws는 tb3p_gazebo 제외 빌드, 테스트 98개 통과
+
+# ===== 토픽 (실측) =====
+topics:
+  cmd_vel:
+    type: geometry_msgs/msg/TwistStamped   # enable_stamped_cmd_vel: true (시뮬레이션 bridge와 같음)
+  scan:
+    type: sensor_msgs/msg/LaserScan
+    rate_hz: 10.0                # 2026-12-18 개발 PC에서 측정
+  base_imu:
+    topic: /imu
+    rate_hz: 20.0                # 2026-12-18 RPi에서 직접 측정, 파라미터로 바꿀 수 없음
+    period_ms: [40, 63]          # 최소~최대 간격, 표준편차 약 6.5 ms (지터)
+  odom:
+    topic: /odom
+    frame_id: odom
+    child_frame_id: base_footprint
+  camera_color:
+    topic: /camera/camera/color/image_raw
+    profile: 1280x720x30         # rs_launch.py 기본값
+    rate_hz: 30.0
+  camera_depth:
+    topic: /camera/camera/depth/image_rect_raw
+    profile: 848x480x30
+    rate_hz: 30.0
+  camera_imu:
+    topic: /camera/camera/imu
+    rate_hz: 200.0               # gyro 200 Hz + accel 100 Hz, unite_imu_method:=2 (선형 보간)
+
+# ===== 장치 =====
+devices:
+  opencr:
+    port: /dev/ttyACM0
+    firmware: burger V230127R1
+  d435i:
+    serial: "263022075970"
+    firmware: 5.15.1.55
+    usb: "3.2"                   # 케이블 접촉이 나쁘면 2.1로 붙어 15 Hz로 떨어짐
+    librealsense: 2.59.1 (RSUSB + CUDA, 소스 빌드)
+    launch_args: {enable_gyro: true, enable_accel: true, unite_imu_method: 2}
+    imu_factory_calibration: false   # "IMU Calibration is not available" → 노이즈·외부 파라미터 모두 프로젝트 A에서 추정
+    time_domain: HARDWARE_CLOCK      # 카메라 내부 시계 기준, 시간 동기화 실험에서 다룸
+
+# ===== IMU 노이즈 초깃값 =====
+# 데이터시트 값 (calibration.yaml과 같음). R1 Allan 분산 실측값으로 교체 예정.
+# 주의: 샘플당 σ = 노이즈 밀도 × √rate 이므로 base_imu는 rate 20 Hz로 계산해야 함
+imu_noise:
+  base_imu:                      # OpenCR ICM-20648
+    rate: 20
+    gyro_noise_density: 2.618e-4   # rad/s/√Hz
+    accel_noise_density: 2.256e-3  # m/s²/√Hz
+    gyro_random_walk: null         # R1에서 실측
+    accel_random_walk: null
+  camera_imu:                    # D435i BMI055
+    rate: 200
+    gyro_noise_density: 2.443e-4
+    accel_noise_density: 1.471e-3
+    gyro_random_walk: null
+    accel_random_walk: null
+
+# ===== 바퀴 =====
+# turtlebot3_node가 burger.yaml의 wheels.radius/separation으로 오도메트리를 계산.
+# 실제 UMBmark(W7 방법) 결과가 나오면 RPi의 이 파라미터를 덮어씀.
+wheels:
+  radius: 0.033
+  separation: 0.160
+
+# ===== 아직 정하지 않은 것 =====
+open_decisions:
+  - id: 1
+    what: robot_state_publisher 중복
+    detail: >
+      RPi bringup이 TurtleBot3 기본 URDF로 robot_description과 TF(base_footprint→base_link→base_scan, imu_link 등)를
+      방송한다. tb3p URDF(센서 마스트, calibration.yaml 반영)와 같은 좌표계 이름을 쓰므로 둘이 함께 돌면 TF가 꼬인다.
+    options:
+      - RPi에는 turtlebot3_node + lidar만 띄우는 launch를 따로 두고, robot_state_publisher는 Jetson에서 tb3p URDF로 실행
+      - RPi bringup에 tb3p URDF를 넘겨 실행 (RPi에도 tb3p_description 필요)
+  - id: 2
+    what: 카메라 내부 좌표계 중복
+    detail: >
+      realsense2_camera가 camera_link→color/depth/accel/gyro/imu(+optical) static TF를 공장 보정값으로 방송한다
+      (예: camera_link→camera_color_frame y=15.0 mm, accel/gyro는 (-11.7, -5.5, 5.1) mm).
+      tb3p URDF의 realsense2_description 매크로도 같은 프레임을 공칭값으로 정의한다.
+    options:
+      - 실제에서는 URDF가 camera_link까지만 정의하고, 그 아래는 realsense 노드의 공장 보정 TF를 사용
+      - realsense 노드 publish_tf:=false로 끄고 URDF 공칭값 사용 (공장 보정값을 버리게 됨)
+  - id: 3
+    what: 마스트 형상
+    detail: >
+      실제는 층 2개(배터리 층 45 mm, Jetson 층 60 mm 지지대) + D435i 3D 프린트 브래킷(d435i_bracket.py).
+      tb3p_mast.urdf.xacro는 층 1개 기준이라, 부품 조립 후 실측해 xacro와 calibration.yaml 공칭값을 함께 고친다.
