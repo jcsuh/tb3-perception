@@ -4,8 +4,8 @@
 
 | 날짜 | 항목 | 시뮬레이션 | 실제 | 영향 | 대응 |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-19 | 카메라 내부 TF | URDF(realsense2_description)가 공칭값으로 정의 | realsense 노드가 공장 보정값으로 같은 프레임을 방송 | TF 중복 | 실제 launch 설계 때 결정 (real.yaml open_decisions 2) |
-| 2026-12-19 | robot_state_publisher | tb3p URDF 하나 | RPi bringup이 TurtleBot3 기본 URDF도 방송 | `base_link`, `base_scan` 등 TF 중복 | 실제 launch 설계 때 결정 (open_decisions 1) |
+| 2026-12-19 | 카메라 내부 TF | URDF(realsense2_description)가 공칭값으로 정의 | realsense 노드가 공장 보정값으로 같은 프레임을 방송 | TF 중복 | URDF는 `camera_link`까지(`sim:=false`), 그 아래는 드라이버의 공장 보정 TF 사용 (`jetson.launch.py`) |
+| 2026-12-19 | robot_state_publisher | tb3p URDF 하나 | RPi bringup이 TurtleBot3 기본 URDF도 방송 | `base_link`, `base_scan` 등 TF 중복 | RPi는 `rpi.launch.py`(robot_state_publisher 없음), Jetson이 tb3p URDF로 발행 |
 | 2026-12-19 | D435i IMU 공장 보정 | 이상적인 IMU | 공장 보정 없음 ("IMU Calibration is not available") | 축 정렬·스케일 오차가 그대로 들어감 | R1 Allan 분산 + Kalibr 카메라–IMU로 추정 |
 | 2026-12-19 | D435i IMU 읽기 | Gazebo 플러그인 | Jetson 커널에 HID 센서 드라이버가 없어 기본 SDK로는 IMU 꺼짐 | IMU 없이는 카메라–IMU 캘리브레이션 불가 | librealsense를 RSUSB + CUDA로 소스 빌드 → 200 Hz |
 | 2026-12-19 | D435i 연결 | 항상 USB 3 | 케이블 접촉이 나쁘면 USB 2.1로 붙어 15 Hz | 프레임 절반, 해상도 제한 | 실행 전 `rs-enumerate-devices`로 USB 3.2 확인 |

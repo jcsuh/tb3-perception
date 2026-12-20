@@ -1,0 +1,53 @@
+"""
+Jetson(로봇 모양 TF + D435i)을 실행한다.
+
+TF는 "그 값을 가장 정확히 아는 쪽 하나만" 발행한다.
+- base_link -> ... -> camera_link (센서가 로봇에 붙은 위치):
+  tb3p URDF + calibration.yaml (프로젝트 A가 추정하는 값). sim:=false라서 설계도는 camera_link까지만 만든다.
+- camera_link -> color/depth/accel/gyro/imu (+optical) (카메라 상자 안 렌즈 배치):
+  realsense 드라이버가 카메라에 저장된 공장 캘리브레이션 값으로 발행한다.
+  (예외: D435i IMU는 공장 보정이 없어서, 카메라-IMU 관계는 Kalibr 결과로 따로 다룬다)
+
+RPi에서는 rpi.launch.py를 실행한다 (TurtleBot3 기본 robot_state_publisher 없음).
+
+사용: ros2 launch tb3p_bringup jetson.launch.py
+      카메라 없이 TF만: camera:=false
+"""
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+
+
+def generate_launch_description():
+    description_launch = os.path.join(
+        get_package_share_directory('tb3p_description'), 'launch', 'description.launch.py')
+    default_calib = os.path.join(
+        get_package_share_directory('tb3p_description'), 'config', 'calibration.yaml')
+
+    return LaunchDescription([
+        DeclareLaunchArgument('calib_file', default_value=default_calib,
+                              description='센서 위치를 읽을 캘리브레이션 YAML 경로'),
+        DeclareLaunchArgument('camera', default_value='true',
+                              description='false면 D435i 드라이버를 띄우지 않는다'),
+
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(description_launch),
+            launch_arguments={'calib_file': LaunchConfiguration('calib_file'),
+                              'sim': 'false',
+                              'use_sim_time': 'false'}.items(),
+        ),
+
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(
+                get_package_share_directory('realsense2_camera'), 'launch', 'rs_launch.py')),
+            launch_arguments={'enable_gyro': 'true',
+                              'enable_accel': 'true',
+                              'unite_imu_method': '2'}.items(),
+            condition=IfCondition(LaunchConfiguration('camera')),
+        ),
+    ])

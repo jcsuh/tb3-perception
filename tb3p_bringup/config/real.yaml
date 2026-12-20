@@ -18,14 +18,16 @@ computers:
       - turtlebot3_node          # OpenCR (펌웨어 burger V230127R1), /imu, /battery_state, /joint_states
       - diff_drive_controller    # /odom, TF odom→base_footprint (use_imu: true → 방향에 자이로 사용)
       - lidar_node               # coin_d4_driver, LDS_MODEL=LDS-03, /scan
-      - robot_state_publisher    # TurtleBot3 기본 burger URDF ← tb3p URDF와 충돌 (open_decisions 1)
+    launch: tb3p_bringup rpi.launch.py   # robot.launch.py에서 robot_state_publisher만 뺀 것 (decisions 1)
   jetson:
     hostname: tb3-jetson
     board: Jetson Orin Nano 8GB Developer Kit Super
     os: JetPack 7.2.1 (Jetson Linux r39.2.1, Ubuntu 24.04.4), nvidia-jetpack 7.2.2, CUDA 13.2
     ros: jazzy (ros-base)
     runs:
-      - realsense2_camera        # realsense-ros 4.59.1 소스 빌드
+      - robot_state_publisher    # tb3p URDF + calibration.yaml, sim:=false (decisions 1, 2)
+      - realsense2_camera        # realsense-ros 4.59.1 소스 빌드, 공장 보정 TF 발행 (decisions 2)
+    launch: tb3p_bringup jetson.launch.py
     workspaces: [~/realsense_ws, ~/tb3_ws]   # tb3_ws는 tb3p_gazebo 제외 빌드, 테스트 98개 통과
 
 # ===== 토픽 (실측) =====
@@ -93,25 +95,26 @@ wheels:
   radius: 0.033
   separation: 0.160
 
-# ===== 아직 정하지 않은 것 =====
-open_decisions:
+# ===== 정한 것 (2026-12-19) =====
+# 원칙: 겹치는 좌표계는 그 값을 가장 정확히 아는 쪽 하나만 발행한다.
+decisions:
   - id: 1
     what: robot_state_publisher 중복
-    detail: >
-      RPi bringup이 TurtleBot3 기본 URDF로 robot_description과 TF(base_footprint→base_link→base_scan, imu_link 등)를
-      방송한다. tb3p URDF(센서 마스트, calibration.yaml 반영)와 같은 좌표계 이름을 쓰므로 둘이 함께 돌면 TF가 꼬인다.
-    options:
-      - RPi에는 turtlebot3_node + lidar만 띄우는 launch를 따로 두고, robot_state_publisher는 Jetson에서 tb3p URDF로 실행
-      - RPi bringup에 tb3p URDF를 넘겨 실행 (RPi에도 tb3p_description 필요)
+    decided: >
+      RPi는 rpi.launch.py로 turtlebot3_node + LiDAR 드라이버만 띄우고, robot_state_publisher는
+      Jetson에서 tb3p URDF로 실행한다 (jetson.launch.py). TurtleBot3 기본 URDF에는 센서 마스트와
+      calibration.yaml 결과가 없고, "URDF는 하나" 원칙(시뮬레이션과 실제가 같은 URDF)을 지키기 위해서다.
   - id: 2
     what: 카메라 내부 좌표계 중복
-    detail: >
-      realsense2_camera가 camera_link→color/depth/accel/gyro/imu(+optical) static TF를 공장 보정값으로 방송한다
-      (예: camera_link→camera_color_frame y=15.0 mm, accel/gyro는 (-11.7, -5.5, 5.1) mm).
-      tb3p URDF의 realsense2_description 매크로도 같은 프레임을 공칭값으로 정의한다.
-    options:
-      - 실제에서는 URDF가 camera_link까지만 정의하고, 그 아래는 realsense 노드의 공장 보정 TF를 사용
-      - realsense 노드 publish_tf:=false로 끄고 URDF 공칭값 사용 (공장 보정값을 버리게 됨)
+    decided: >
+      tb3p URDF는 camera_link까지만 정의하고(sim:=false → realsense2_description use_nominal_extrinsics=false),
+      camera_link 아래 color/depth/accel/gyro/imu는 realsense 드라이버가 카메라에 저장된 공장 보정값으로 발행한다
+      (예: camera_link→camera_color_frame y=15.0 mm, accel/gyro (-11.7, -5.5, 5.1) mm).
+      로봇 장착 위치는 우리가 추정하고, 상자 안 렌즈 배치는 공장이 이미 쟀기 때문이다.
+      예외: D435i IMU는 공장 보정이 없으므로 카메라-IMU 관계는 Kalibr 결과로 다룬다.
+
+# ===== 아직 정하지 않은 것 =====
+open_decisions:
   - id: 3
     what: 마스트 형상
     detail: >

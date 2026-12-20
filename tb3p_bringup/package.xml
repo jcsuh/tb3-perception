@@ -3,11 +3,17 @@
 <package format="3">
   <name>tb3p_bringup</name>
   <version>0.0.0</version>
-  <description>TODO: Package description</description>
+  <description>tb3p 실제 로봇 launch (RPi: 하드웨어 드라이버, Jetson: tb3p URDF TF + D435i)</description>
   <maintainer email="gitSuh2762@gmail.com">jcsuh</maintainer>
   <license>Apache-2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <!--
+    실행 의존성은 컴퓨터마다 달라서 여기 적지 않는다 (rosdep이 다른 컴퓨터용 패키지를 깔지 않게).
+    - rpi.launch.py: turtlebot3_bringup, turtlebot3_node, coin_d4_driver (RPi의 turtlebot3_ws)
+    - jetson.launch.py: tb3p_description, realsense2_camera (Jetson의 tb3_ws, realsense_ws 소스 빌드)
+  -->
 
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
