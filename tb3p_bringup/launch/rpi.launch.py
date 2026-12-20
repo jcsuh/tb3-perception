@@ -19,7 +19,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node
+from launch_ros.actions import Node, PushRosNamespace
 
 # LDS 모델 -> (드라이버 패키지, launch 파일) : turtlebot3_bringup robot.launch.py와 같은 대응
 LIDAR_LAUNCH = {
@@ -39,7 +39,13 @@ def generate_launch_description():
     default_param = os.path.join(
         get_package_share_directory('turtlebot3_bringup'), 'param', model + '.yaml')
 
+    namespace = LaunchConfiguration('namespace')
+
     return LaunchDescription([
+        # turtlebot3_node는 'namespace' 파라미터를 기본값 없이 선언한다.
+        # 값을 안 주면 시작하자마자 죽는다 (공식 robot.launch.py와 같이 '' 를 넘긴다).
+        DeclareLaunchArgument('namespace', default_value='',
+                              description='노드 네임스페이스 (로봇 한 대면 비워 둔다)'),
         DeclareLaunchArgument('usb_port', default_value='/dev/ttyACM0',
                               description='OpenCR가 연결된 포트'),
         DeclareLaunchArgument('lidar_port', default_value='/dev/ttyUSB0',
@@ -47,17 +53,21 @@ def generate_launch_description():
         DeclareLaunchArgument('tb3_param_file', default_value=default_param,
                               description='turtlebot3_node 파라미터 (바퀴 반지름, 간격 등)'),
 
+        PushRosNamespace(namespace),
+
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(
                 get_package_share_directory(lidar_pkg), 'launch', lidar_launch)),
             launch_arguments={'port': LaunchConfiguration('lidar_port'),
-                              'frame_id': 'base_scan'}.items(),
+                              'frame_id': 'base_scan',
+                              'namespace': namespace}.items(),
         ),
 
         Node(
             package='turtlebot3_node',
             executable='turtlebot3_ros',
-            parameters=[LaunchConfiguration('tb3_param_file')],
+            parameters=[LaunchConfiguration('tb3_param_file'),
+                        {'namespace': namespace}],
             arguments=['-i', LaunchConfiguration('usb_port')],
             output='screen',
         ),

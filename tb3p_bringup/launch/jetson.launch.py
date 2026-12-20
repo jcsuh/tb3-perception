@@ -17,7 +17,7 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, GroupAction, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
@@ -42,12 +42,18 @@ def generate_launch_description():
                               'use_sim_time': 'false'}.items(),
         ),
 
-        IncludeLaunchDescription(
-            PythonLaunchDescriptionSource(os.path.join(
-                get_package_share_directory('realsense2_camera'), 'launch', 'rs_launch.py')),
-            launch_arguments={'enable_gyro': 'true',
-                              'enable_accel': 'true',
-                              'unite_imu_method': '2'}.items(),
+        # forwarding=False: 위의 calib_file, camera 같은 인자를 rs_launch.py에 넘기지 않는다.
+        # (넘기면 rs_launch.py가 "Parameter ... is not supported" 경고를 잔뜩 찍는다)
+        GroupAction(
+            [IncludeLaunchDescription(
+                PythonLaunchDescriptionSource(os.path.join(
+                    get_package_share_directory('realsense2_camera'), 'launch',
+                    'rs_launch.py')),
+                launch_arguments={'enable_gyro': 'true',
+                                  'enable_accel': 'true',
+                                  'unite_imu_method': '2'}.items(),
+            )],
+            forwarding=False,
             condition=IfCondition(LaunchConfiguration('camera')),
         ),
     ])
