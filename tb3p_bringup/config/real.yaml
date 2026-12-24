@@ -71,22 +71,38 @@ devices:
     imu_factory_calibration: false   # "IMU Calibration is not available" → 노이즈·외부 파라미터 모두 프로젝트 A에서 추정
     time_domain: HARDWARE_CLOCK      # 카메라 내부 시계 기준, 시간 동기화 실험에서 다룸
 
-# ===== IMU 노이즈 초깃값 =====
-# 데이터시트 값 (calibration.yaml과 같음). R1 Allan 분산 실측값으로 교체 예정.
-# 주의: 샘플당 σ = 노이즈 밀도 × √rate 이므로 base_imu는 rate 20 Hz로 계산해야 함
+# ===== IMU 노이즈 (R1 Allan 분산 실측, 2026-12-23) =====
+# 정지 녹화 2026-12-21 23:32~, 앞 30분(예열) 제외: allan_variance.py --skip 1800
+#   camera_imu: d435i_imu_1221_2332, 4.88 h (카메라 노드가 녹화 3분 전에 시작해서 예열을 잘라 냄)
+#   base_imu:   base_imu_1221_2332, 7.60 h (12 V 어댑터, 배터리 전압 12.08-12.15 V)
+# 값은 세 축 중 가장 큰 값 (보수적). 단위는 Kalibr와 같은 연속 시간 단위.
+# 주의: 샘플당 σ = 노이즈 밀도 × √rate
 imu_noise:
-  base_imu:                      # OpenCR ICM-20648
+  camera_imu:                    # D435i BMI055, /camera/camera/imu
+    rate: 200                    # 실제 샘플 주기는 Jetson 시계로 199.87 Hz (0.064% 느림, 4.88 h 동안 빠진 샘플 4개)
+    gyro_noise_density: 1.640e-4   # rad/s/√Hz   (축별 1.16e-4, 1.64e-4, 0.95e-4 / 데이터시트 2.443e-4)
+    accel_noise_density: 8.801e-4  # m/s²/√Hz    (축별 8.45e-4, 8.24e-4, 8.80e-4 / 데이터시트 1.471e-3)
+    gyro_random_walk: 9.853e-7     # rad/s²/√Hz  (축별 9.4e-7, 9.9e-7, z ≤ 4.4e-7 상한)
+    accel_random_walk: 3.229e-5    # m/s³/√Hz    (축별 3.2e-5, 2.4e-5, 1.8e-5)
+    gyro_bias_instability: 1.8e-5  # rad/s (약 3.8 °/h), τ 270-1200 s
+    accel_bias_instability: 7.2e-4 # m/s² (약 74 µg), τ 30-215 s
+    # 예열을 자르기 전(5.38 h)과 비교: N은 5% 안, x축 K는 30-40% 컸음 (예열 중 온도 변화가 K로 잡힘)
+  base_imu:                      # OpenCR ICM-20648, /imu (turtlebot3_node)
     rate: 20
-    gyro_noise_density: 2.618e-4   # rad/s/√Hz
-    accel_noise_density: 2.256e-3  # m/s²/√Hz
-    gyro_random_walk: null         # R1에서 실측
-    accel_random_walk: null
-  camera_imu:                    # D435i BMI055
-    rate: 200
-    gyro_noise_density: 2.443e-4
-    accel_noise_density: 1.471e-3
+    # 자이로: OpenCR 펌웨어(IMU.cpp computeIMU)가 최근 3개 평균 후 |값| <= 3 LSB 이면 0으로 만든다.
+    #   1 LSB = 0.0010642 rad/s → 0.0032 rad/s (0.18 °/s) 아래 회전은 0, 0이 아닌 최소 출력 0.00426 rad/s.
+    #   정지 녹화에서 z 100%, x 93.7%, y 32.3%가 정확히 0. 흰 노이즈+랜덤 워크 모델이 맞지 않아 N, K를 정할 수 없다.
+    #   남은 바이어스는 launch 직후 자이로 보정(약 5 s)에서 정해지므로 그동안 로봇을 건드리지 않는다.
+    gyro_noise_density: null
     gyro_random_walk: null
-    accel_random_walk: null
+    gyro_deadband: 0.0032          # rad/s, 이 이하 출력은 0
+    gyro_lsb: 0.0010642            # rad/s
+    # 가속도: 칩 DLPF 50 Hz 출력을 20 Hz로 받아 높은 주파수 노이즈가 접혀 들어온다 (앨리어싱).
+    #   예상: 데이터시트 2.256e-3 × √(68.8/20) ≈ 4.2e-3 → 가장 깨끗한 y축 3.87e-3과 일치.
+    #   x, z는 τ 1-10 s에 느린 흔들림(혹)이 있어 맞춘 N이 τ=1 s 실제 곡선보다 2-3배 크다 → 아래 값은 보수적 상한.
+    accel_noise_density: 2.001e-2  # m/s²/√Hz (축별 1.34e-2, 3.87e-3, 2.00e-2)
+    accel_random_walk: 9.594e-5    # m/s³/√Hz (x, y는 상한, z 8.4e-5)
+    accel_sigma_1s: [4.0e-3, 8.0e-3]  # m/s², 1초 평균의 흔들림 (그래프에서 읽음) → 중력 방향 0.02-0.05°
 
 # ===== 바퀴 =====
 # turtlebot3_node가 burger.yaml의 wheels.radius/separation으로 오도메트리를 계산.

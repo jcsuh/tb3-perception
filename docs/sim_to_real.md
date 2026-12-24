@@ -4,6 +4,9 @@
 
 | 날짜 | 항목 | 시뮬레이션 | 실제 | 영향 | 대응 |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-23 | 몸체 자이로 출력 | 흰 노이즈만 더한 연속값 | OpenCR 펌웨어가 최근 3개 평균 후 \|값\| ≤ 3 LSB(0.0032 rad/s, 0.18°/s)이면 0으로 만듦. 정지 시 z 100%, x 93.7%, y 32.3%가 정확히 0, 0이 아닌 최소 출력 0.00426 rad/s | 느린 회전(< 0.18°/s)과 그만한 바이어스 변화가 안 보임. Allan N, K를 정할 수 없음. 시작 시 자이로 보정 중 흔들리면 남은 z 바이어스가 문턱을 넘어 정지 중에도 방향이 흐를 수 있음 (12-18 관측과 맞음) | 회전 실험은 문턱보다 충분히 빠르게(≥ 0.3 rad/s). launch 직후 약 5 s 로봇을 건드리지 않음. real.yaml에 `gyro_deadband` 기록 |
+| 2026-12-23 | 몸체 가속도 노이즈 | 데이터시트 2.256e-3 m/s²/√Hz | 50 Hz DLPF 출력을 20 Hz로 받아 앨리어싱: y축 3.87e-3 (예측 4.2e-3). x, z는 τ 1–10 s에 느린 흔들림이 더해짐 | 데이터시트 값으로는 노이즈를 과소평가 | real.yaml에 실효값(보수적 상한) 기록. 1초 평균 흔들림 4–8e-3 m/s²(중력 방향 0.02–0.05°)이라 장착 기울기 추정에는 충분 |
+| 2026-12-23 | D435i IMU 노이즈·주기 | 데이터시트 값, 200 Hz | 노이즈 밀도는 데이터시트의 0.4–0.7배, 랜덤 워크 측정. 샘플 주기는 Jetson 시계로 199.87 Hz (0.064% 느림, 4.88 h에 빠진 샘플 4개) | Kalibr 임시 랜덤 워크가 3–10배 컸음. 두 시계 속도 차이는 시간 동기화 실험의 근거 | `kalibr_imu_d435i_real.yaml`에 실측값 |
 | 2026-12-19 | 컴퓨터 간 통신 | 한 컴퓨터 안 (네트워크 없음) | RPi·Jetson이 Wi-Fi로 연결. Jetson Wi-Fi 절전(`Power save: on`)이 켜져 있으면 멀티캐스트 discovery가 실패해 서로의 노드가 안 보임 (ping, `ros2 multicast` 단발 테스트는 통과) | 두 컴퓨터 사이 토픽·TF 전달 안 됨, 켜져 있으면 지연·끊김 위험 | 양쪽 Wi-Fi 절전 영구 끄기: Jetson은 NetworkManager `wifi.powersave = 2`, RPi는 부팅 시 `iw dev wlan0 set power_save off`를 실행하는 systemd 서비스 |
 | 2026-12-19 | 카메라 내부 TF | URDF(realsense2_description)가 공칭값으로 정의 | realsense 노드가 공장 보정값으로 같은 프레임을 방송 | TF 중복 | URDF는 `camera_link`까지(`sim:=false`), 그 아래는 드라이버의 공장 보정 TF 사용 (`jetson.launch.py`) |
 | 2026-12-19 | robot_state_publisher | tb3p URDF 하나 | RPi bringup이 TurtleBot3 기본 URDF도 방송 | `base_link`, `base_scan` 등 TF 중복 | RPi는 `rpi.launch.py`(robot_state_publisher 없음), Jetson이 tb3p URDF로 발행 |
@@ -35,3 +38,17 @@ RPi `rpi.launch.py` + Jetson `jetson.launch.py`를 띄우고 Jetson에서 측정
 | `/scan` (RPi → Jetson, Wi-Fi) | 10.0 Hz, 간격 96–103 ms, 표준편차 1.8 ms |
 | `/camera/camera/imu` (Jetson) | 200.0 Hz, 간격 4–6 ms, 표준편차 0.2 ms |
 | TF `base_link` → `camera_color_optical_frame` | (0.061, 0.033, 0.158) m, RPY (−89.85°, −0.39°, −90.03°): URDF 장착값 + 공장 보정 TF가 한 줄로 연결됨 |
+
+## IMU 노이즈 실측 (R1, 2026-12-23)
+
+정지 상태로 밤새 녹화하고 `allan_variance.py --skip 1800`(앞 30분 예열 제외)으로 분석했습니다. 값은 세 축 중 가장 큰 값입니다.
+
+| IMU | 녹화 | 노이즈 밀도 N (gyro / accel) | 랜덤 워크 K (gyro / accel) | 비고 |
+| --- | --- | --- | --- | --- |
+| D435i (`/camera/camera/imu`) | 4.88 h, 199.87 Hz | 1.64e-4 rad/s/√Hz / 8.80e-4 m/s²/√Hz | 9.85e-7 rad/s²/√Hz / 3.23e-5 m/s³/√Hz | 전형적인 Allan 곡선. 예열을 자르기 전보다 x축 K가 30–40% 작아짐 |
+| 몸체 (`/imu`) | 7.60 h, 20.000 Hz, 빠진 샘플 0 | 정할 수 없음 (데드밴드) / 2.0e-2 (보수적 상한) | 정할 수 없음 / 9.6e-5 (상한) | 위 표의 데드밴드·앨리어싱 항목 참고 |
+
+녹화하며 배운 것
+- launch와 녹화를 **둘 다** tmux 안에서 실행한다. 카메라 launch가 SSH 창에서 돌다가 04:55에 SSH 세션이 닫히며 함께 종료됐다 (녹화는 tmux에 있어 살아 있었지만 데이터가 끊김).
+- 예열 30분은 launch를 띄운 뒤부터 센다. 녹화 직전에 launch를 다시 띄우면 예열이 사라진다.
+- 밤새 녹화는 로봇을 12 V 어댑터로 켠다 (배터리는 약 2시간).
