@@ -11,7 +11,7 @@
   - truth:=true (Gazebo 정답 모델 전용): 나사를 지나는 수직축 둘레로 도는 마운트 관절.
         /sim/camera_mount_yaw_cmd (rad)로 실행 중에 각도를 바꿔 드리프트를 흉내 낸다.
         공칭 모델(/tf)에는 이 관절이 없으므로 로봇은 카메라가 돌아간 것을 모른다.
-  - 브래킷: 판 ① 위 3D 프린트 브래킷 (d435i_bracket.py, 바닥 두께 6 mm). 꼬리는 앞 지지대(x 0.032) 사이로
+  - 브래킷: 판 ① 위 3D 프린트 브래킷 (d435i_bracket.py, 바닥 두께 설계 6 mm, 실측 약 5 mm). 꼬리는 앞 지지대(x 0.032) 사이로
     10 mm까지, 카메라 밑 넓은 부분은 x 0.041 ~ 0.068 (모양만)
   - 이 파일은 tb3p_mast.urdf.xacro 다음에 include해야 함 (plate1_top_z, plate_grey 사용)
 -->

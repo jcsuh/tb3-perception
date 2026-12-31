@@ -135,7 +135,7 @@
   </gazebo>
 
   <!-- ===== 2D LiDAR (LDS-03: 0.05–12 m, 10 Hz, 0.9° = 400점, 정확도 ±10/±20 mm) ===== -->
-  <!-- 모양과 판 위 높이는 아직 LDS-01 기준 (LDS-03 치수 확인 후 교체) -->
+  <!-- 모양은 아직 LDS-01 메시. 높이는 LDS-03 실측 (몸통 가운데가 판 ② 위 40 mm, calibration.yaml) -->
   <xacro:calibrated_joint joint="scan_joint" key="lidar"/>
 
   <link name="base_scan">

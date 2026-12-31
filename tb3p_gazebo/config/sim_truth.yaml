@@ -31,14 +31,14 @@ sensors:
   lidar:
     parent: base_link
     child: base_scan
-    xyz: [-0.035, 0.004, 0.286]
+    xyz: [-0.035, 0.004, 0.296]
     rpy: [0.00524, -0.00349, 0.03491]
     time_offset: 0.0
 
   camera:
     parent: base_link
     child: camera_bottom_screw_frame
-    xyz: [0.0525, -0.006, 0.192]
+    xyz: [0.0525, -0.006, 0.196]
     rpy: [-0.01745, 0.03491, -0.02618]
     time_offset: 0.0
 

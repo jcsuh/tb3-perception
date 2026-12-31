@@ -7,11 +7,11 @@
   치수 출처
   - 기존 Burger 판 높이, 두께, 외곽, 지지대 위치:
     turtlebot3_description/meshes/bases/burger_base.stl 분석 (2026-10-04)
-  - 새 판 높이: 실측 (2026-12-30, 바닥에서 판 윗면까지, 로봇은 책상 위)
-      기존 맨 위판 147 mm, 판 ① 195 mm, 판 ② 257 mm
-      -> base_link(바닥 위 10 mm) 기준 판 윗면 0.137 / 0.185 / 0.247 m, 판 두께 약 3 mm
-      CAD 기존 판 윗면(plate_top_z 0.1418)은 실측보다 4.8 mm 높다 (CAD 높이에 돌기 포함으로 추정).
-      새 층은 실측값을 쓰고, 기존 판 모양은 CAD 그대로 둔다 (모양만의 차이).
+  - 새 판 높이: 실측 (바닥에서 판 윗면까지, 2026-12-31 다시 잼. 12-30 값은 자 끝의 여백 때문에 4 mm 낮았음)
+      기존 맨 위판 150.5 mm (앞 151, 뒤 150), 판 ① 199 mm, 판 ② 262 mm
+      -> base_link(바닥 위 10 mm) 기준 판 윗면 0.1405 / 0.189 / 0.252 m, 판 두께 약 3 mm
+      CAD 기존 판 윗면(plate_top_z 0.1418)과 1.3 mm 차이 (몸이 뒤로 0.44° 기운 것 포함, 일치).
+      새 층은 실측값을 쓰고, 기존 판 모양은 CAD 그대로 둔다.
   - Jetson Orin Nano Super Dev Kit: 103 x 90.5 x 34.77 mm (NVIDIA 데이터시트), 0.176 kg (판매처)
   - Anker Nano Power Bank A1259: 104 x 52.3 x 26 mm, 0.215 kg (Anker 사양). 놓인 방향은 모양만의 가정
   - Dual Lock 붙인 두께 약 6 mm (Jetson, 파워뱅크 밑)
@@ -27,9 +27,9 @@
   <xacro:property name="plate_mass" value="0.020"/>
 
   <!-- ===== 새 층 (실측, base_link 기준 판 윗면, m) ===== -->
-  <xacro:property name="base_top_meas" value="0.137"/>   <!-- 기존 맨 위판 (실측) -->
-  <xacro:property name="plate1_top_z" value="0.185"/>    <!-- 판 ①: 배터리 층 천장 = Jetson 층 바닥 -->
-  <xacro:property name="plate2_top_z" value="0.247"/>    <!-- 판 ②: 맨 위, LiDAR -->
+  <xacro:property name="base_top_meas" value="0.1405"/>   <!-- 기존 맨 위판 (실측) -->
+  <xacro:property name="plate1_top_z" value="0.189"/>    <!-- 판 ①: 배터리 층 천장 = Jetson 층 바닥 -->
+  <xacro:property name="plate2_top_z" value="0.252"/>    <!-- 판 ②: 맨 위, LiDAR -->
   <xacro:property name="new_plate_thk" value="0.003"/>
   <xacro:property name="dual_lock_thk" value="0.006"/>
 
