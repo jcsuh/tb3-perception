@@ -71,6 +71,22 @@ devices:
     imu_factory_calibration: false   # "IMU Calibration is not available" → 노이즈·외부 파라미터 모두 프로젝트 A에서 추정
     time_domain: HARDWARE_CLOCK      # 카메라 내부 시계 기준, 시간 동기화 실험에서 다룸
 
+# ===== 전원 (실측) =====
+power:
+  jetson:
+    source: Anker Nano A1259 (10,000 mAh) + Adafruit 5451 (USB-C PD 15 V -> DC 잭)
+    nvpmodel: 15W                # ID 0. 공장 상태는 MAXN_SUPER(ID 2): 순간 30 W를 넘으면 파워뱅크가 끊음
+    battery_test_2026-12-30:     # 카메라 launch + 컬러·깊이 영상 구독(ros2 topic hz) 부하
+      percent: "96% (23:23) -> 16% (01:22)"
+      rate_percent_per_min: 0.67 # 거의 일정 (30분당 18-22%)
+      runtime_h: {full: 2.5, usable_to_10pct: 2.2}
+      vdd_in_avg_w: 5.40         # tegrastats VDD_IN = Jetson 모듈만 (D435i, 캐리어 보드, Wi-Fi, 팬, 변환 손실 제외)
+      battery_side_w: [12, 15]   # 파워뱅크 % 감소로 추정 (출력 용량 가정에 따라 범위) -> 모듈 밖이 절반 넘게 씀
+      oc_event_cnt: 0            # 과전류 이벤트 2시간 동안 0
+    rule: 긴 녹화(밤샘)는 벽 어댑터. 캘리브레이션 실험 하나(10-30분)와 1시간 순찰은 배터리로 충분
+  robot_base:
+    overnight: 12 V 어댑터를 OpenCR 전원 잭에 (Burger LiPo 1800 mAh는 약 2시간, 끝까지 방전 금지)
+
 # ===== IMU 노이즈 (R1 Allan 분산 실측, 2026-12-23) =====
 # 정지 녹화 2026-12-21 23:32~, 앞 30분(예열) 제외: allan_variance.py --skip 1800
 #   camera_imu: d435i_imu_1221_2332, 4.88 h (카메라 노드가 녹화 3분 전에 시작해서 예열을 잘라 냄)

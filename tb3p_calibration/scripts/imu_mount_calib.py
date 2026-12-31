@@ -22,8 +22,13 @@ IMU 장착 각도(와 위치)를 정지·직진·회전 기록으로 추정한�
   5) 교차 검증: 회전 중 자이로 축 방향 = 수직 -> 중력으로 구한 기울기와 같아야 한다
   6) 보너스: 제자리 회전 중 원심 가속도 (ω² × 회전 중심에서의 거리) -> IMU의 x, y 위치
      정확히는 "실제 회전 중심에서 본" 위치. 회전 중심이 바퀴 사이 가운데(base_link 원점)라고
-     가정하고 base_link 기준으로 쓴다 (세션 16: Gazebo 바퀴 축이 0.046° 기울어 회전 중심이
-     9 mm 옆으로 밀려 있던 것을 이 값으로 발견)
+     가정하고 base_link 기준으로 쓴다 (세션 16: 회전 중심이 9 mm 옆으로 밀려 있던 것을 이 값으로
+     발견. 원인은 원통 바퀴 충돌이 바닥과 한쪽 끝 한 점에서만 닿은 것 -> 구 충돌로 해결)
+  7) (--flip 기록) 같은 자리에서 180° 돌고 잰 중력과 평균 -> 바닥 기울기가 지워진 "평평한 바닥
+     위" 기울기. 반 차이 = 바닥 기울기 (참고 출력). 회전 중 자이로 축(5)은 원래 바닥 법선이라
+     바닥 기울기가 안 섞인다 -> 평균값과 맞아야 한다 (실제 자이로 데드밴드 3 LSB 때문에
+     0.1° 안쪽은 거칠다)
+  실제 로봇: 몸 기울기를 --body-tilt-deg로 꼭 넣는다 (없으면 시뮬레이션 캐스터 치수를 쓰고 경고)
 
 출력: 표, 그림 <입력>_imu.png, 추정값 YAML <입력>_imu.yaml (calibration.yaml의 sensors.imu 형식)
   채점: ros2 run tb3p_eval calib_error --estimate <입력>_imu.yaml --truth <sim_truth.yaml>
@@ -174,10 +179,43 @@ def analyze(data, wheels, body_tilt, imu_z):
     # 1) 정지: 중력 방향
     each = [acc[(t >= t0 + 1.0) & (t < t1)].mean(axis=0)
             for nm, t0, t1 in phases if nm == 'static']
-    f_static = np.mean(each, axis=0)
+    f_static = np.mean(each, axis=0)            # 움직임 구간의 중력 빼기에 쓴다 (같은 방향)
     up_imu = f_static / np.linalg.norm(f_static)
     out['static_each'] = [tuple(np.degrees(tilt_of(f / np.linalg.norm(f)))) for f in each]
     out['g_norm'] = float(np.linalg.norm(f_static))
+    out['tilt_imu_0'] = tilt_of(up_imu)
+
+    # 7) 180° 돌고 잰 정지가 있으면 평균해서 바닥 기울기를 지운다
+    out['flip'] = None
+    flips = [acc[(t >= t0 + 1.0) & (t < t1)].mean(axis=0)
+             for nm, t0, t1 in phases if nm == 'static_flip']
+    f_grav = np.tile(f_static, (len(t), 1))       # 샘플마다의 중력 (바닥이 평평하면 일정)
+    if flips:
+        # 첫 정지(방향 0)와 180° 돈 정지: n0 = u + s, n180 = u - s
+        #   u = 평평한 바닥이었다면의 위 방향, s = 바닥 기울기 몫 (몸 좌표, u에 수직에 가까움)
+        first = next((t0, t1) for nm, t0, t1 in phases if nm == 'static')
+        n0 = acc[(t >= first[0] + 1.0) & (t < first[1])].mean(axis=0)
+        n0 /= np.linalg.norm(n0)
+        f_flip = np.mean(flips, axis=0)
+        up_flip = f_flip / np.linalg.norm(f_flip)
+        u = (n0 + up_flip) / np.linalg.norm(n0 + up_flip)
+        s_floor = (n0 - up_flip) / 2
+        # 방향 ψ(t) (첫 정지 = 0): 자이로를 바닥 법선(u) 축으로 적분.
+        #   몸이 ψ만큼 돌면 바닥 기울기는 몸 좌표에서 -ψ 돌아 보인다 -> 샘플마다 중력을 예측해서
+        #   원 돌기·회전 구간의 중력 빼기에 쓴다 (기운 바닥에서 원을 돌면 중력의 바닥 방향 몫이
+        #   함께 돌아 옆 가속도 평균에 섞인다: 0.6° 기울기에서 yaw 0.5° 치우침, 합성 데이터로 확인)
+        w_u = gyr @ u
+        psi = np.concatenate([[0.0], np.cumsum((w_u[1:] + w_u[:-1]) / 2 * np.diff(t))])
+        psi -= np.interp((first[0] + first[1]) / 2, t, psi)
+        e1 = s_floor - (s_floor @ u) * u
+        e2 = np.cross(u, e1)
+        c, sn = np.cos(-psi)[:, None], np.sin(-psi)[:, None]
+        f_grav = out['g_norm'] * (u[None, :] + c * e1[None, :] + sn * e2[None, :])
+        turned = float(np.mean([np.interp((t0 + t1) / 2, t, psi)
+                                for nm, t0, t1 in phases if nm == 'static_flip']))
+        up_imu = u
+        out['flip'] = {'tilt_flip': tilt_of(up_flip), 'turned': turned,
+                       'floor': (math.atan2(s_floor[1], 1.0), math.atan2(-s_floor[0], 1.0))}
     out['tilt_imu'] = tilt_of(up_imu)
 
     # 몸 기울기로 base 좌표계의 위·앞 방향
@@ -196,7 +234,7 @@ def analyze(data, wheels, body_tilt, imu_z):
 
     def lever(r_base_imu):
         # 원심 가속도 -ω² × (수평 위치) -> 수평 위치 h (x, y), 회전마다 따로 구한 값들
-        a_h = (r_level_base @ r_base_imu @ (acc_s[steady] - f_static).T).T
+        a_h = (r_level_base @ r_base_imu @ (acc_s[steady] - f_grav[steady]).T).T
         h = -(w2 @ a_h[:, :2]) / (w2 @ w2)
         per = []
         for nm, t0, t1 in phases:
@@ -214,7 +252,7 @@ def analyze(data, wheels, body_tilt, imu_z):
         if nm != 'move':
             continue
         mm = (t >= t0) & (t < t1 + 0.3)
-        dv = np.cumsum(acc[mm, 0] - f_static[0]) * dt
+        dv = np.cumsum(acc[mm, 0] - f_grav[mm, 0]) * dt
         dv_end.append(abs(dv[-1]))
         v_peak.append(np.abs(np.cumsum(a_fwd[mm]) * dt).max())
     out['dv_check'] = (float(np.mean(dv_end)), float(np.mean(v_peak)))
@@ -223,14 +261,15 @@ def analyze(data, wheels, body_tilt, imu_z):
     #    직진 중에도 좌우 바퀴 차이로 조금씩 돌기 시작하면(각가속도 α ∝ 가속도) IMU가 회전
     #    중심에서 떨어진 만큼 옆 가속도 α × x가 생겨 yaw처럼 보인다 (α가 가속도에 비례해서
     #    회귀로는 못 가른다). 그래서 위치(5)를 먼저 구해 그 몫을 빼고 다시 맞춘다 (2번 반복)
-    acc_fit = acc_s
+    acc_lv = acc_s - (f_grav - f_static)          # 방향에 따라 바뀌는 중력 몫만 미리 뺀다
+    acc_fit = acc_lv
     for _ in range(3):
         k, coef, rms, yaws = fit_forward(t, phases, a_fwd, acc_fit)
         fwd_imu = k / np.linalg.norm(k)
         r_base_imu = triad(up_base, fwd_base, up_imu, fwd_imu)
         h, per, a_h = lever(r_base_imu)
         tan_level = np.column_stack([-alpha * h[1], alpha * h[0], np.zeros_like(alpha)])
-        acc_fit = acc_s - (r_level_base @ r_base_imu).T.dot(tan_level.T).T
+        acc_fit = acc_lv - (r_level_base @ r_base_imu).T.dot(tan_level.T).T
     out.update({'k': k, 'fwd_imu': fwd_imu, 'r_base_imu': r_base_imu,
                 'rpy': matrix_to_rpy(r_base_imu),
                 'yaw_only': math.atan2(-fwd_imu[1], fwd_imu[0]),
@@ -250,9 +289,20 @@ def analyze(data, wheels, body_tilt, imu_z):
     if len(arcs) >= 2:
         v_fwd = forward_velocity(t, joint, wheels, n)
         raw, signs, vw, w2_arc = [], [], [], []
+        n_rev = []
         for t0, t1 in arcs:
             mm = (t >= t0 + 1.1) & (t < t1 - 0.7)          # 올리고 내리는 구간과 여유 0.5 s 제외
-            raw.append((acc[mm] - f_static).mean(axis=0))
+            # 정수 바퀴만 쓴다: 기운 바닥에서는 중력의 바닥 방향 몫이 몸 기준으로 함께 돌므로
+            # 딱 N바퀴를 평균해야 0이 된다 (위 예측이 자이로 지연 등으로 조금 틀려도 지워짐)
+            idx = np.flatnonzero(mm)
+            w_a = gyr[idx, 2]
+            ang = np.concatenate([[0.0], np.cumsum((w_a[1:] + w_a[:-1]) / 2 * np.diff(t[idx]))])
+            n = int(abs(ang[-1]) // (2 * math.pi))
+            if n >= 1:
+                mm = np.zeros(len(t), dtype=bool)
+                mm[idx[np.abs(ang) < n * 2 * math.pi]] = True
+            n_rev.append(n)
+            raw.append((acc[mm] - f_grav[mm]).mean(axis=0))
             signs.append(np.sign(gyr[mm, 2].mean()))
             vw.append(abs(v_fwd[mm].mean() * gyr[mm, 2].mean()))
             w2_arc.append(np.mean(gyr[mm, 2] ** 2))
@@ -276,7 +326,7 @@ def analyze(data, wheels, body_tilt, imu_z):
         out['arc'] = {'lat_imu': lat_imu, 'r': r_arc, 'rpy': matrix_to_rpy(r_arc),
                       'yaw_only': math.atan2(lat_imu[0], lat_imu[1]), 'yaw_sem': sem,
                       'measured': float(np.linalg.norm(d) / 2), 'expected': float(np.mean(vw)),
-                      'n': len(arcs)}
+                      'n': len(arcs), 'n_rev': n_rev}
         # 원 돌기 결과를 최종으로 (가감속은 Gazebo 접촉 떨림에 약함), 위치도 다시 계산
         out['accel_rpy'] = out['rpy']
         out['r_base_imu'], out['rpy'] = r_arc, matrix_to_rpy(r_arc)
@@ -337,6 +387,9 @@ def main():
     else:
         body = (0.0, -math.atan2(CASTER_GAP, CASTER_X))
         body_src = f'설계 치수 (캐스터 {CASTER_GAP * 1000:.0f} mm 뜸, 바퀴에서 {CASTER_X * 1000:.0f} mm)'
+        if len(data['truth']) == 0:
+            print('경고: 실제 로봇 기록인데 --body-tilt-deg가 없음. 시뮬레이션 캐스터 치수로 몸 기울기를 '
+                  '가정하므로 roll, pitch는 그만큼 틀릴 수 있다')
     with open(args.nominal) as f:
         nominal = yaml.safe_load(f)['sensors']['imu']
     res = analyze(data, wo.load_wheels(args.wheels), body, nominal['xyz'][2])
@@ -348,10 +401,19 @@ def main():
     print('[1] 정지 중 중력 -> IMU의 수평 대비 기울기 (몸 기울기 + 장착 각도가 섞인 값)')
     for i, (r, p) in enumerate(res['static_each']):
         print(f'    정지 {i + 1}: roll {r:+.3f}°, pitch {p:+.3f}°')
-    print(f'    평균  : roll {deg(ti[0]):+.3f}°, pitch {deg(ti[1]):+.3f}°, '
+    t0 = res['tilt_imu_0']
+    print(f'    평균  : roll {deg(t0[0]):+.3f}°, pitch {deg(t0[1]):+.3f}°, '
           f'|g| {g_norm:.4f} m/s²')
+    fl = res['flip']
+    if fl:
+        tf, fr = fl['tilt_flip'], fl['floor']
+        print(f'    180° 돈 뒤 ({deg(fl["turned"]):+.1f}° 돎): roll {deg(tf[0]):+.3f}°, '
+              f'pitch {deg(tf[1]):+.3f}°')
+        print(f'    -> 바닥 기울기 지운 값: roll {deg(ti[0]):+.3f}°, pitch {deg(ti[1]):+.3f}° '
+              f'(바닥 기울기 몸 기준 roll {deg(fr[0]):+.3f}°, pitch {deg(fr[1]):+.3f}°)')
     tg = res['tilt_gyro']
-    print(f'    교차 검증 (회전 중 자이로 축): roll {deg(tg[0]):+.3f}°, pitch {deg(tg[1]):+.3f}°')
+    print(f'    교차 검증 (회전 중 자이로 축 = 바닥 법선): roll {deg(tg[0]):+.3f}°, '
+          f'pitch {deg(tg[1]):+.3f}°')
 
     print(f'[2] 로봇 몸 기울기: roll {deg(body[0]):+.3f}°, pitch {deg(body[1]):+.3f}°  ({body_src})')
     t_body = truth_tilt(data, data['phases'])
@@ -379,7 +441,10 @@ def main():
         ratio = arc['measured'] / max(arc['expected'], 1e-9)
         verdict = '정상' if abs(ratio - 1) < 0.1 else '이상: 옆 가속도가 v·ω와 안 맞음'
         y_only, y_sem = deg(arc['yaw_only']), deg(arc['yaw_sem'])
-        print(f'[3b] 원 돌기 {arc["n"]}번 -> base y축(왼쪽)이 IMU 좌표계에서 가리키는 방향')
+        print(f'[3b] 원 돌기 {arc["n"]}번 (쓴 바퀴 수 {sorted(set(arc["n_rev"]))}) '
+              '-> base y축(왼쪽)이 IMU 좌표계에서 가리키는 방향')
+        if min(arc['n_rev']) < 1:
+            print('    주의: 한 바퀴가 안 되는 원이 있음 (--arc-time을 늘릴 것). 바닥이 기울면 yaw가 치우친다')
         print(f'    검사: 옆 가속도 {arc["measured"]:.4f} m/s², 바퀴·자이로로 계산한 v·ω '
               f'{arc["expected"]:.4f} m/s² (비율 {ratio:.3f}, 1이어야 함) -> {verdict}')
         print(f'    옆 방향 ({lat[0]:+.5f}, {lat[1]:+.5f}, {lat[2]:+.5f}) '

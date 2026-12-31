@@ -10,12 +10,19 @@ IMU 장착 각도 추정용 주행을 하며 기록한다 (세션 16).
   4) 왼쪽·오른쪽 원 돌기 5쌍 (일정 속도로 10초씩) -> 옆 방향 원심 가속도 v·ω로 yaw (세션 16)
      가감속처럼 바퀴 힘이 갑자기 바뀌지 않아 Gazebo 접촉 떨림의 영향을 덜 받는다
   5) 정지 10초          -> 처음 정지와 비교 (재현성)
-기록: /imu (200 Hz), /joint_states의 바퀴 각도, (시뮬레이션) /truth/odom (채점용)
+  6) (--flip) 제자리 180° 돌고 정지 20초 -> 같은 자리에서 반대 방향으로 잰 중력.
+     바닥 기울기는 방향을 돌리면 몸 기준으로 부호가 바뀌므로 두 정지를 평균하면 사라진다
+기록: /imu, /joint_states의 바퀴 각도, (시뮬레이션) /truth/odom (채점용)
 
 결과: NPZ 하나 (기본 ~/imu_mount_data/session16.npz), 약 4분 30초
 
 사용 예 (sim.launch.py world:=umbmark 실행 중):
   python3 imu_mount_collect.py
+실제 로봇 (rpi.launch.py 실행 중, teleop 끄고, 사방 1 m 비운 평평한 바닥):
+  python3 imu_mount_collect.py --real --flip --accel 0.5 --out ~/imu_mount_data/real01.npz
+  --real: 시뮬레이션 시계 대신 벽시계. 실제 IMU는 20 Hz라 가감속(0.25 s)은 몇 샘플뿐이고
+          yaw는 원 돌기(10 s)가 맡는다. 가감속을 0.5로 낮춰 무게중심이 높아진 로봇이
+          급정거에 앞으로 기우는 것을 막는다
 """
 import argparse
 import json
@@ -47,8 +54,17 @@ def trapezoid(t, peak, accel, cruise):
     return math.copysign(max(abs(peak) - accel * (t - t_acc - cruise), 0.0), peak)
 
 
+def turn_profile(angle, ang_accel, ang_speed):
+    """제자리에서 angle(rad, 부호 = 방향)만큼 도는 (길이 s, 함수 t -> ω) (명령만, 되먹임 없음)."""
+    a = abs(angle)
+    peak = min(ang_speed, math.sqrt(a * ang_accel))            # 짧으면 삼각형 속도
+    cruise = max(a / peak - peak / ang_accel, 0.0)
+    length = 2 * peak / ang_accel + cruise + 0.1
+    return length, lambda t: trapezoid(t, math.copysign(peak, angle), ang_accel, cruise)
+
+
 def schedule(n_moves, n_turns, accel, speed, ang_accel, ang_speed, cruise=0.3, pause=0.7,
-             n_arcs=0, arc_speed=0.2, arc_rate=1.2, arc_time=8.0, arc_ramp=0.6):
+             n_arcs=0, arc_speed=0.2, arc_rate=1.2, arc_time=8.0, arc_ramp=0.6, flip=False):
     """
     동작 시간표: [(이름, 길이 s, 함수 t -> (v, ω))].
 
@@ -81,16 +97,20 @@ def schedule(n_moves, n_turns, accel, speed, ang_accel, ang_speed, cruise=0.3, p
                 trapezoid(t, s * arc_rate, arc_rate / arc_ramp, arc_time))))
             out.append(('pause', pause, stop))
     out.append(('static', 10.0, stop))
+    if flip:
+        flip_len, flip_w = turn_profile(math.pi, ang_accel / 2, ang_speed / 2)   # 천천히
+        out += [('flip', flip_len, lambda t: (0.0, flip_w(t))), ('pause', 3.0, stop),
+                ('static_flip', 20.0, stop)]
     return out
 
 
 class Collector(Node):
     """시간표대로 명령을 내고 센서 값을 모은다."""
 
-    def __init__(self, plan):
+    def __init__(self, plan, sim_time=True):
         super().__init__('imu_mount_collect',
                          parameter_overrides=[Parameter('use_sim_time', Parameter.Type.BOOL,
-                                                        True)])
+                                                        sim_time)])
         self.plan = plan
         self.imu, self.joint, self.truth = [], [], []
         self.phases = []                 # (이름, 시작 시각, 끝 시각)
@@ -160,16 +180,20 @@ def main():
     ap.add_argument('--arc-speed', type=float, default=0.2, help='원 돌기 속도 (m/s)')
     ap.add_argument('--arc-rate', type=float, default=1.2, help='원 돌기 회전 속도 (rad/s)')
     ap.add_argument('--arc-time', type=float, default=10.0, help='원 돌기 유지 시간 (s)')
+    ap.add_argument('--flip', action='store_true',
+                    help='끝에 제자리 180° 돌고 한 번 더 정지 (바닥 기울기 지우기)')
+    ap.add_argument('--real', action='store_true', help='실제 로봇: 벽시계 사용 (use_sim_time 끔)')
     ap.add_argument('--out', default=os.path.expanduser('~/imu_mount_data/session16.npz'))
     args = ap.parse_args()
 
     plan = schedule(args.moves, args.turns, args.accel, args.speed, args.ang_accel,
                     args.ang_speed, n_arcs=args.arcs, arc_speed=args.arc_speed,
-                    arc_rate=args.arc_rate, arc_time=args.arc_time)
+                    arc_rate=args.arc_rate, arc_time=args.arc_time, flip=args.flip)
     total = sum(p[1] for p in plan)
     rclpy.init()
-    node = Collector(plan)
-    node.get_logger().info(f'동작 {len(plan)}개, 약 {total:.0f}초 (시뮬레이션 시각)')
+    node = Collector(plan, sim_time=not args.real)
+    clock = '벽시계' if args.real else '시뮬레이션 시각'
+    node.get_logger().info(f'동작 {len(plan)}개, 약 {total:.0f}초 ({clock})')
     try:
         while rclpy.ok() and not node.done:
             rclpy.spin_once(node, timeout_sec=0.1)
