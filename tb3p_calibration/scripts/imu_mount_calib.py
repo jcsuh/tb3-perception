@@ -162,9 +162,14 @@ def fit_forward(t, phases, a_fwd, acc):
     return coef[1], coef, rms, yaws
 
 
-def analyze(data, wheels, body_tilt, imu_z):
+def analyze(data, wheels, body_tilt, imu_z, up_from='accel'):
     """
     기록 -> 추정 결과 dict.
+
+    up_from: IMU의 '위' 방향을 어디서 얻나
+      accel: 정지 중 중력 (180° 돌기가 있으면 바닥 기울기를 지운 값). 가속도계 바이어스가 섞인다
+      gyro : 회전·원 돌기 중 자이로 축 = 바닥 법선. 가속도계 바이어스와 무관 (실제 OpenCR IMU용).
+             좌우로 같은 만큼 돌아서 자이로 바이어스도 지워진다
 
     body_tilt: (roll, pitch) rad, 로봇 몸(base_link)이 수평에서 기운 각도
     imu_z: IMU 높이 (base_link 기준, m, 공칭값) - 위치(보너스) 계산에만 사용
@@ -191,9 +196,12 @@ def analyze(data, wheels, body_tilt, imu_z):
              for nm, t0, t1 in phases if nm == 'static_flip']
     f_grav = np.tile(f_static, (len(t), 1))       # 샘플마다의 중력 (바닥이 평평하면 일정)
     if flips:
-        # 첫 정지(방향 0)와 180° 돈 정지: n0 = u + s, n180 = u - s
+        # 180° 돌기 바로 전 정지(방향 0)와 돈 뒤 정지: n0 = u + s, n180 = u - s
         #   u = 평평한 바닥이었다면의 위 방향, s = 바닥 기울기 몫 (몸 좌표, u에 수직에 가까움)
-        first = next((t0, t1) for nm, t0, t1 in phases if nm == 'static')
+        #   (처음 정지와 짝지으면 안 된다: 실제 로봇은 동작 중에 방향과 자리가 틀어진다)
+        t_flip = min(t0 for nm, t0, t1 in phases if nm == 'static_flip')
+        first = max(((t0, t1) for nm, t0, t1 in phases if nm == 'static' and t1 <= t_flip),
+                    key=lambda p: p[0])
         n0 = acc[(t >= first[0] + 1.0) & (t < first[1])].mean(axis=0)
         n0 /= np.linalg.norm(n0)
         f_flip = np.mean(flips, axis=0)
@@ -217,6 +225,19 @@ def analyze(data, wheels, body_tilt, imu_z):
         out['flip'] = {'tilt_flip': tilt_of(up_flip), 'turned': turned,
                        'floor': (math.atan2(s_floor[1], 1.0), math.atan2(-s_floor[0], 1.0))}
     out['tilt_imu'] = tilt_of(up_imu)
+
+    # 회전·원 돌기 중 자이로 축 (바닥 법선 방향, IMU 좌표). 방향 부호를 맞춰 더하면
+    # 왼쪽·오른쪽 회전에서 자이로 바이어스가 서로 지워진다
+    spin = phase_mask(t, phases, 'turn', skip=0.2) | phase_mask(t, phases, 'arc', skip=0.2)
+    big = spin & (np.abs(gyr[:, 2]) > 0.5)
+    axis = (gyr[big] * np.sign(gyr[big, 2])[:, None]).sum(axis=0)
+    axis /= np.linalg.norm(axis)
+    out['tilt_gyro'], out['n_gyro'] = tilt_of(axis), int(big.sum())
+    # 가속도계가 보는 '위'와 자이로 축의 차이 -> 가속도계 바이어스로 보이는 몫 (m/s², IMU x, y)
+    out['acc_bias_xy'] = tuple(out['g_norm'] * (up_imu - axis)[:2])
+    out['up_from'] = up_from
+    if up_from == 'gyro':
+        up_imu = axis
 
     # 몸 기울기로 base 좌표계의 위·앞 방향
     r_level_base = rot_y(body_tilt[1]) @ rot_x(body_tilt[0])
@@ -331,12 +352,6 @@ def analyze(data, wheels, body_tilt, imu_z):
         out['accel_rpy'] = out['rpy']
         out['r_base_imu'], out['rpy'] = r_arc, matrix_to_rpy(r_arc)
 
-    # 4) 교차 검증: 회전 중 자이로 축 = 수직 방향
-    w = gyr[mt]
-    big = np.abs(w[:, 2]) > 0.5 * np.abs(w[:, 2]).max()
-    axis = (w[big] * np.sign(w[big, 2])[:, None]).sum(axis=0)
-    out['tilt_gyro'] = tilt_of(axis / np.linalg.norm(axis))
-
     # 5) 보너스: IMU 위치. 원심 가속도는 수평면에서 생기므로 수평 위치가 나온다.
     #    몸이 기울어 있으면 IMU 높이 z가 수평 위치를 z·sin(pitch)만큼 바꾸므로
     #    (70 mm × sin 0.7° ≈ 0.9 mm) 알려진 z로 base 좌표로 되돌린다
@@ -374,6 +389,8 @@ def main():
     ap.add_argument('--body-tilt-deg', type=float, nargs=2, default=None,
                     metavar=('ROLL', 'PITCH'),
                     help='몸 기울기 실측값 (°). 없으면 캐스터 설계 치수로 계산')
+    ap.add_argument('--up-from', choices=('accel', 'gyro'), default='accel',
+                    help='위 방향: accel(정지 중 중력) 또는 gyro(회전 중 자이로 축, 실제 로봇 권장)')
     ap.add_argument('--nominal', default=NOMINAL, help='공칭 캘리브레이션 (IMU z 위치, 비교용)')
     ap.add_argument('--truth', default='', help='(시뮬레이션 채점 전용) sim_truth.yaml')
     args = ap.parse_args()
@@ -392,7 +409,7 @@ def main():
                   '가정하므로 roll, pitch는 그만큼 틀릴 수 있다')
     with open(args.nominal) as f:
         nominal = yaml.safe_load(f)['sensors']['imu']
-    res = analyze(data, wo.load_wheels(args.wheels), body, nominal['xyz'][2])
+    res = analyze(data, wo.load_wheels(args.wheels), body, nominal['xyz'][2], args.up_from)
     deg = math.degrees
 
     n_imu, rate, g_norm, k = res['n_imu'], res['rate'], res['g_norm'], res['k']
@@ -407,13 +424,17 @@ def main():
     fl = res['flip']
     if fl:
         tf, fr = fl['tilt_flip'], fl['floor']
-        print(f'    180° 돈 뒤 ({deg(fl["turned"]):+.1f}° 돎): roll {deg(tf[0]):+.3f}°, '
+        print(f'    180° 돈 뒤 (바로 전 정지에서 {deg(fl["turned"]):+.1f}° 돎): roll {deg(tf[0]):+.3f}°, '
               f'pitch {deg(tf[1]):+.3f}°')
         print(f'    -> 바닥 기울기 지운 값: roll {deg(ti[0]):+.3f}°, pitch {deg(ti[1]):+.3f}° '
               f'(바닥 기울기 몸 기준 roll {deg(fr[0]):+.3f}°, pitch {deg(fr[1]):+.3f}°)')
-    tg = res['tilt_gyro']
-    print(f'    교차 검증 (회전 중 자이로 축 = 바닥 법선): roll {deg(tg[0]):+.3f}°, '
-          f'pitch {deg(tg[1]):+.3f}°')
+    tg, bx = res['tilt_gyro'], res['acc_bias_xy']
+    print(f'    회전·원 돌기 중 자이로 축 (= 바닥 법선, {res["n_gyro"]}개 샘플): '
+          f'roll {deg(tg[0]):+.3f}°, pitch {deg(tg[1]):+.3f}°')
+    print(f'    두 값의 차이 -> 가속도계 바이어스로 보이는 몫 x {bx[0]:+.3f}, y {bx[1]:+.3f} m/s² '
+          f'(시뮬레이션은 0 근처)')
+    print(f'    장착 각도 계산에 쓸 위 방향: {"자이로 축" if res["up_from"] == "gyro" else "중력"} '
+          f'(--up-from {res["up_from"]})')
 
     print(f'[2] 로봇 몸 기울기: roll {deg(body[0]):+.3f}°, pitch {deg(body[1]):+.3f}°  ({body_src})')
     t_body = truth_tilt(data, data['phases'])
@@ -454,7 +475,8 @@ def main():
               f'pitch {deg(ar[1]):+.3f}°, yaw {deg(ar[2]):+.3f}°)')
     rpy = res['rpy']
     src = '원 돌기' if arc else '직진 가감속'
-    print(f'[4] IMU 장착 각도 (base_link 기준, TRIAD: 중력 + {src})')
+    up_src = '자이로 축' if res['up_from'] == 'gyro' else '중력'
+    print(f'[4] IMU 장착 각도 (base_link 기준, TRIAD: {up_src} + {src})')
     print(f'    roll {deg(rpy[0]):+.3f}°, pitch {deg(rpy[1]):+.3f}°, yaw {deg(rpy[2]):+.3f}°')
     rx, ry = res['lever']
     sx, sy = res['lever_sem'] * 1000
@@ -484,7 +506,8 @@ def main():
 
     base = os.path.splitext(args.data)[0]
     est = {'source': 'estimated',
-           'note': f'imu_mount_calib.py ({args.data}), 몸 기울기 {body_src}, z는 공칭',
+           'note': f'imu_mount_calib.py ({args.data}), 몸 기울기 {body_src}, '
+                   f'위 방향 {args.up_from}, z는 공칭',
            'sensors': {'imu': {'parent': 'base_link', 'child': 'imu_link',
                                'xyz': [round(float(rx), 5), round(float(ry), 5),
                                        float(nominal['xyz'][2])],

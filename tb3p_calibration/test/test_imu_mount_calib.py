@@ -61,7 +61,8 @@ def opencr_gyro(w_true, rng):
     return avg * LSB
 
 
-def synth(mount_rpy, body_tilt, floor_tilt, lever, rate=20.0, seed=0, n_arcs=10):
+def synth(mount_rpy, body_tilt, floor_tilt, lever, rate=20.0, seed=0, n_arcs=10,
+          arc_speed=0.2, arc_rate=1.2, arc_skew=1.0, acc_bias=(0.0, 0.0, 0.0)):
     """
     시간표대로 움직인 로봇의 IMU·바퀴 기록 (실제 로봇 흉내).
 
@@ -69,9 +70,15 @@ def synth(mount_rpy, body_tilt, floor_tilt, lever, rate=20.0, seed=0, n_arcs=10)
     IMU는 몸에 mount_rpy로 붙어 있으며 회전 중심에서 lever(x, y)만큼 떨어져 있다.
     """
     rng = np.random.default_rng(seed)
-    # 실제 로봇 권장 설정과 같게: --accel 0.5 --arcs 10 --flip
-    plan = collect.schedule(20, 8, 0.5, 0.2, 3.0, 1.5, n_arcs=n_arcs, arc_speed=0.2,
-                            arc_rate=1.2, arc_time=10.0, flip=True)
+    plan = collect.schedule(20, 8, 0.5, 0.2, 3.0, 1.5, n_arcs=n_arcs, arc_speed=arc_speed,
+                            arc_rate=arc_rate, arc_time=10.0, flip=True)
+    # arc_skew != 1: 오른쪽 원만 덜 돈다 -> 실제 로봇처럼 동작 중에 방향이 틀어진다
+    k_arc = 0
+    for i, (name, length, fn) in enumerate(plan):
+        if name == 'arc':
+            if k_arc % 2:
+                plan[i] = (name, length, lambda t, f=fn: (f(t)[0], f(t)[1] * arc_skew))
+            k_arc += 1
     dt_f = 0.001
     phases, ts, vs, ws = [], [], [], []
     t = 0.0
@@ -109,7 +116,7 @@ def synth(mount_rpy, body_tilt, floor_tilt, lever, rate=20.0, seed=0, n_arcs=10)
         r_world_imu = r_world_floor @ rz(psi[i]) @ r_floor_imu0
         acc.append(r_world_imu.T @ f_world)
         gyr_true.append(r_floor_imu0.T @ np.array([0.0, 0.0, ws[i]]))
-    acc = np.array(acc) + rng.normal(0, 0.02, (len(idx), 3))
+    acc = np.array(acc) + np.array(acc_bias) + rng.normal(0, 0.02, (len(idx), 3))
     gyr = opencr_gyro(np.array(gyr_true), rng)
     imu = np.column_stack([t_imu, acc, gyr])
 
@@ -157,3 +164,28 @@ def test_without_flip_floor_slope_leaks_into_tilt():
     # 바닥 0.5° 기울기가 그대로 장착 각도로 보인다 -> --flip이 필요한 이유
     tilt = math.degrees(math.hypot(res['rpy'][0], res['rpy'][1]))
     assert 0.35 < tilt < 0.65
+
+
+def test_real_robot_bias_and_drift_use_gyro_axis():
+    """실제 OpenCR처럼: 가속도 바이어스, 동작 중 방향 틀어짐, 바퀴 한계 안의 원 돌기."""
+    mount = (math.radians(0.3), math.radians(-0.2), math.radians(2.0))
+    body = (0.0, math.radians(-0.44))
+    floor = (math.radians(0.3), math.radians(0.4))
+    data = synth(mount, body, floor, lever=(-0.032, 0.0), seed=4, arc_speed=0.1,
+                 arc_rate=1.0, arc_skew=0.8, acc_bias=(0.15, -0.12, 0.6))
+    gyro = calib.analyze(data, WHEELS, body, 0.068, up_from='gyro')
+    accel = calib.analyze(data, WHEELS, body, 0.068, up_from='accel')
+
+    # 180° 돌기는 바로 전 정지와 짝: 동작 중 방향이 틀어져도 180°
+    assert abs(math.degrees(gyro['flip']['turned']) - 180.0) < 3.0
+    # 자이로 축으로 구한 roll, pitch는 바이어스와 무관
+    for got, want in zip(gyro['rpy'][:2], mount[:2]):
+        assert abs(math.degrees(got - want)) < 0.15
+    # 중력으로 구하면 바이어스(0.15, -0.12 m/s²)만큼 약 1° 틀린다
+    tilt_err = math.degrees(math.hypot(accel['rpy'][0] - mount[0], accel['rpy'][1] - mount[1]))
+    assert tilt_err > 0.7
+    # 바이어스 몫을 두 '위' 방향의 차이로 알아낸다
+    assert abs(gyro['acc_bias_xy'][0] - 0.15) < 0.03 and abs(gyro['acc_bias_xy'][1] + 0.12) < 0.03
+    # yaw: 원 돌기 좌우 차이에서 바이어스는 지워진다 (옆 가속도 v·ω 0.1 m/s²라 잡음이 크다)
+    assert abs(math.degrees(gyro['rpy'][2] - mount[2])) < 1.0
+    assert min(gyro['arc']['n_rev']) >= 1

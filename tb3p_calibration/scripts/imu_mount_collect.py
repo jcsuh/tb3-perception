@@ -18,11 +18,14 @@ IMU 장착 각도 추정용 주행을 하며 기록한다 (세션 16).
 
 사용 예 (sim.launch.py world:=umbmark 실행 중):
   python3 imu_mount_collect.py
-실제 로봇 (rpi.launch.py 실행 중, teleop 끄고, 사방 1 m 비운 평평한 바닥):
-  python3 imu_mount_collect.py --real --flip --accel 0.5 --out ~/imu_mount_data/real01.npz
-  --real: 시뮬레이션 시계 대신 벽시계. 실제 IMU는 20 Hz라 가감속(0.25 s)은 몇 샘플뿐이고
-          yaw는 원 돌기(10 s)가 맡는다. 가감속을 0.5로 낮춰 무게중심이 높아진 로봇이
-          급정거에 앞으로 기우는 것을 막는다
+실제 로봇 (rpi.launch.py 실행 중, teleop 끄고, 사방 1.5 m 비운 평평한 바닥):
+  python3 imu_mount_collect.py --real --flip --accel 0.5 --moves 5 --arcs 10 \
+      --arc-speed 0.1 --arc-rate 1.0 --out ~/imu_mount_data/real03.npz
+  --real: 시뮬레이션 시계 대신 벽시계. 실제 IMU는 20 Hz에 진동이 커서 직진 가감속으로는 yaw를
+          못 구한다 (--moves 5로 줄임). 가감속 0.5: 무게중심이 높아진 로봇이 급정거에 기울지 않게
+  바퀴 한계: Burger 바퀴는 약 0.22 m/s까지. 원 돌기 바깥 바퀴 = v + ω x 0.08 m 이므로
+          v 0.2, ω 1.2 (0.30 m/s)는 바퀴가 한계에 걸려 덜 돈다 (2026-12-31 실제로 겪음).
+          --real에서는 0.20 m/s를 넘는 설정을 거부한다
 """
 import argparse
 import json
@@ -37,6 +40,16 @@ from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu, JointState
+
+
+WHEEL_MAX = 0.20       # 실제 Burger 바퀴 최고 선속도 0.22 m/s에서 여유를 둔 값
+HALF_TRACK = 0.08      # 바퀴 간격의 절반 (m)
+
+
+def wheel_speeds(args):
+    """동작별 가장 빠른 바퀴 선속도 (m/s): 직진, 제자리 회전, 원 돌기."""
+    return {'move': args.speed, 'turn': args.ang_speed * HALF_TRACK,
+            'arc': args.arc_speed + abs(args.arc_rate) * HALF_TRACK}
 
 
 def stamp(msg):
@@ -185,6 +198,12 @@ def main():
     ap.add_argument('--real', action='store_true', help='실제 로봇: 벽시계 사용 (use_sim_time 끔)')
     ap.add_argument('--out', default=os.path.expanduser('~/imu_mount_data/session16.npz'))
     args = ap.parse_args()
+    if args.real:
+        fast = {k: v for k, v in wheel_speeds(args).items() if v > WHEEL_MAX}
+        if fast:
+            raise SystemExit('바퀴 한계를 넘는 설정: ' + ', '.join(
+                f'{k} {v:.2f} m/s' for k, v in fast.items()) +
+                f' (최대 {WHEEL_MAX} m/s). 예: --arc-speed 0.1 --arc-rate 1.0')
 
     plan = schedule(args.moves, args.turns, args.accel, args.speed, args.ang_accel,
                     args.ang_speed, n_arcs=args.arcs, arc_speed=args.arc_speed,
