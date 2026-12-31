@@ -11,8 +11,9 @@
   - truth:=true (Gazebo 정답 모델 전용): 나사를 지나는 수직축 둘레로 도는 마운트 관절.
         /sim/camera_mount_yaw_cmd (rad)로 실행 중에 각도를 바꿔 드리프트를 흉내 낸다.
         공칭 모델(/tf)에는 이 관절이 없으므로 로봇은 카메라가 돌아간 것을 모른다.
-  - 브래킷: 기존 맨 위판 위 3 mm 판, 앞 지지대 사이로 판 끝 밖까지 (모양만, 추정 치수)
-  - 이 파일은 tb3p_mast.urdf.xacro 다음에 include해야 함 (plate_top_z, plate_grey 사용)
+  - 브래킷: 판 ① 위 3D 프린트 브래킷 (d435i_bracket.py, 바닥 두께 6 mm). 꼬리는 앞 지지대(x 0.032) 사이로
+    10 mm까지, 카메라 밑 넓은 부분은 x 0.041 ~ 0.068 (모양만)
+  - 이 파일은 tb3p_mast.urdf.xacro 다음에 include해야 함 (plate1_top_z, plate_grey 사용)
 -->
 <robot xmlns:xacro="http://ros.org/wiki/xacro">
 
@@ -21,7 +22,7 @@
   <xacro:property name="cam" value="${calib['sensors']['camera']}"/>
   <xacro:property name="cam_xyz" value="${cam['xyz'][0]} ${cam['xyz'][1]} ${cam['xyz'][2]}"/>
   <xacro:property name="cam_rpy" value="${cam['rpy'][0]} ${cam['rpy'][1]} ${cam['rpy'][2]}"/>
-  <xacro:property name="bracket_thk" value="0.003"/>
+  <xacro:property name="bracket_thk" value="0.006"/>
 
   <!-- ===== 공칭·실제 로봇: 카메라는 고정 ===== -->
   <xacro:unless value="$(arg truth)">
@@ -80,16 +81,22 @@
     </gazebo>
   </xacro:if>
 
-  <!-- ===== 브래킷 (모양만): x 0.020 ~ 0.064, 폭 36 mm (앞 지지대 y=±24 사이) ===== -->
+  <!-- ===== 브래킷 (모양만): 꼬리 x 0.010 ~ 0.041 (폭 32 mm), 카메라 밑 x 0.041 ~ 0.068 (폭 92 mm) ===== -->
   <joint name="camera_bracket_joint" type="fixed">
     <parent link="base_link"/>
     <child link="camera_bracket_link"/>
-    <origin xyz="0.042 0 ${plate_top_z + bracket_thk/2}" rpy="0 0 0"/>
+    <origin xyz="0 0 ${plate1_top_z + bracket_thk/2}" rpy="0 0 0"/>
   </joint>
 
   <link name="camera_bracket_link">
     <visual>
-      <geometry><box size="0.044 0.036 ${bracket_thk}"/></geometry>
+      <origin xyz="0.0255 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.031 0.032 ${bracket_thk}"/></geometry>
+      <material name="plate_grey"/>
+    </visual>
+    <visual>
+      <origin xyz="0.0545 0 0" rpy="0 0 0"/>
+      <geometry><box size="0.027 0.092 ${bracket_thk}"/></geometry>
       <material name="plate_grey"/>
     </visual>
   </link>

@@ -1,25 +1,37 @@
 <?xml version="1.0"?>
 <!--
-  추가 층(마스트): 기존 Burger 맨 위판 위에 Jetson을 얹고,
-  같은 간격으로 새 판을 올려 LiDAR를 그 위로 옮긴다.
+  추가 층(마스트) 2개: 기존 Burger 맨 위판 위에
+    배터리 층 (45 mm 커플링 너트, Anker 파워뱅크) -> 판 ①
+    Jetson 층 (60 mm 황동 지지대, Jetson + 앞 가장자리 D435i 브래킷) -> 판 ②, 그 위에 LiDAR
 
   치수 출처
-  - Burger 판 높이, 두께, 층 간격, 외곽, 지지대 위치:
+  - 기존 Burger 판 높이, 두께, 외곽, 지지대 위치:
     turtlebot3_description/meshes/bases/burger_base.stl 분석 (2026-10-04)
+  - 새 판 높이: 실측 (2026-12-30, 바닥에서 판 윗면까지, 로봇은 책상 위)
+      기존 맨 위판 147 mm, 판 ① 195 mm, 판 ② 257 mm
+      -> base_link(바닥 위 10 mm) 기준 판 윗면 0.137 / 0.185 / 0.247 m, 판 두께 약 3 mm
+      CAD 기존 판 윗면(plate_top_z 0.1418)은 실측보다 4.8 mm 높다 (CAD 높이에 돌기 포함으로 추정).
+      새 층은 실측값을 쓰고, 기존 판 모양은 CAD 그대로 둔다 (모양만의 차이).
   - Jetson Orin Nano Super Dev Kit: 103 x 90.5 x 34.77 mm (NVIDIA 데이터시트), 0.176 kg (판매처)
-  - 추정값 (구매 후 실측): 판 무게 20 g
-
-  주의: 판 사이 빈 공간 = mast_pitch - plate_thk = 38.1 mm, Jetson 높이 34.8 mm
-        → 위쪽 여유 약 3 mm. 냉각을 위해 더 긴 지지대가 필요할 수 있음 (구매 전 결정)
+  - Anker Nano Power Bank A1259: 104 x 52.3 x 26 mm, 0.215 kg (Anker 사양). 놓인 방향은 모양만의 가정
+  - Dual Lock 붙인 두께 약 6 mm (Jetson, 파워뱅크 밑)
+  - 지지대 위치 (판 중심 기준): 앞 (+64, ±24), 뒤 (-64, ±24), 옆 (-24, ±64) mm
+    60 mm 지지대는 원래 Burger 지지대 자리, 45 mm 너트는 그 옆 구멍 (모양만 근사)
 -->
 <robot xmlns:xacro="http://ros.org/wiki/xacro">
 
   <!-- ===== Burger 판 (CAD 측정, base_link 기준, m) ===== -->
   <xacro:property name="plate_top_z" value="0.1418"/>
   <xacro:property name="plate_thk" value="0.0093"/>
-  <xacro:property name="mast_pitch" value="0.0474"/>
   <xacro:property name="plate_cx" value="-0.032"/>
   <xacro:property name="plate_mass" value="0.020"/>
+
+  <!-- ===== 새 층 (실측, base_link 기준 판 윗면, m) ===== -->
+  <xacro:property name="base_top_meas" value="0.137"/>   <!-- 기존 맨 위판 (실측) -->
+  <xacro:property name="plate1_top_z" value="0.185"/>    <!-- 판 ①: 배터리 층 천장 = Jetson 층 바닥 -->
+  <xacro:property name="plate2_top_z" value="0.247"/>    <!-- 판 ②: 맨 위, LiDAR -->
+  <xacro:property name="new_plate_thk" value="0.003"/>
+  <xacro:property name="dual_lock_thk" value="0.006"/>
 
   <!-- ===== Jetson ===== -->
   <xacro:property name="jetson_dx" value="0.0905"/>
@@ -27,7 +39,14 @@
   <xacro:property name="jetson_dz" value="0.03477"/>
   <xacro:property name="jetson_mass" value="0.176"/>
 
+  <!-- ===== 파워뱅크 ===== -->
+  <xacro:property name="battery_dx" value="0.0523"/>
+  <xacro:property name="battery_dy" value="0.104"/>
+  <xacro:property name="battery_dz" value="0.026"/>
+  <xacro:property name="battery_mass" value="0.215"/>
+
   <material name="jetson_green"><color rgba="0.46 0.73 0.0 1.0"/></material>
+  <material name="battery_black"><color rgba="0.15 0.15 0.15 1.0"/></material>
   <material name="plate_grey"><color rgba="0.55 0.55 0.55 1.0"/></material>
 
   <!-- 직육면체 관성: I = m/12 * (나머지 두 변의 제곱 합) -->
@@ -42,32 +61,71 @@
   </xacro:macro>
 
   <!-- 팔각형 판 = 직육면체 3개를 겹친 근사 (CAD 외곽 기준) -->
-  <xacro:macro name="octa_plate_shape" params="tag">
+  <xacro:macro name="octa_plate_shape" params="tag thk:=${plate_thk}">
     <xacro:if value="${tag == 'visual'}">
-      <visual><geometry><box size="0.130 0.088 ${plate_thk}"/></geometry><material name="plate_grey"/></visual>
-      <visual><geometry><box size="0.088 0.120 ${plate_thk}"/></geometry><material name="plate_grey"/></visual>
-      <visual><geometry><box size="0.056 0.1376 ${plate_thk}"/></geometry><material name="plate_grey"/></visual>
+      <visual><geometry><box size="0.130 0.088 ${thk}"/></geometry><material name="plate_grey"/></visual>
+      <visual><geometry><box size="0.088 0.120 ${thk}"/></geometry><material name="plate_grey"/></visual>
+      <visual><geometry><box size="0.056 0.1376 ${thk}"/></geometry><material name="plate_grey"/></visual>
     </xacro:if>
     <xacro:if value="${tag == 'collision'}">
-      <collision><geometry><box size="0.130 0.088 ${plate_thk}"/></geometry></collision>
-      <collision><geometry><box size="0.088 0.120 ${plate_thk}"/></geometry></collision>
+      <collision><geometry><box size="0.130 0.088 ${thk}"/></geometry></collision>
+      <collision><geometry><box size="0.088 0.120 ${thk}"/></geometry></collision>
     </xacro:if>
   </xacro:macro>
 
-  <!-- 지지대 한 개 (모양만): 새 판 중심 기준 (x, y), 아래 판 윗면까지 -->
-  <xacro:macro name="standoff_visual" params="x y">
+  <!-- 지지대 한 개 (모양만): 판 중심 기준 (x, y), 판 밑면에서 아래로 length -->
+  <xacro:macro name="standoff_visual" params="x y length">
     <visual>
-      <origin xyz="${x} ${y} ${-mast_pitch/2}" rpy="0 0 0"/>
-      <geometry><cylinder radius="0.0025" length="${mast_pitch - plate_thk}"/></geometry>
+      <origin xyz="${x} ${y} ${-new_plate_thk/2 - length/2}" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.0025" length="${length}"/></geometry>
       <material name="plate_grey"/>
     </visual>
   </xacro:macro>
 
-  <!-- ===== Jetson: 기존 맨 위판 위, 판 중심, 긴 변이 좌우 ===== -->
+  <!-- 새 판 한 층: 판 + 그 아래 지지대 6개 (판 중심 기준 mm: 앞뒤 (±64, ±dy), 옆 (-24, ±64)) -->
+  <xacro:macro name="new_plate" params="name top_z standoff_len front_dy">
+    <joint name="${name}_joint" type="fixed">
+      <parent link="base_link"/>
+      <child link="${name}_link"/>
+      <origin xyz="${plate_cx} 0 ${top_z - new_plate_thk/2}" rpy="0 0 0"/>
+    </joint>
+    <link name="${name}_link">
+      <xacro:octa_plate_shape tag="visual" thk="${new_plate_thk}"/>
+      <xacro:standoff_visual x="0.064" y="${front_dy}" length="${standoff_len}"/>
+      <xacro:standoff_visual x="0.064" y="${-front_dy}" length="${standoff_len}"/>
+      <xacro:standoff_visual x="-0.064" y="${front_dy}" length="${standoff_len}"/>
+      <xacro:standoff_visual x="-0.064" y="${-front_dy}" length="${standoff_len}"/>
+      <xacro:standoff_visual x="-0.024" y="0.064" length="${standoff_len}"/>
+      <xacro:standoff_visual x="-0.024" y="-0.064" length="${standoff_len}"/>
+      <xacro:octa_plate_shape tag="collision" thk="${new_plate_thk}"/>
+      <xacro:box_inertial m="${plate_mass}" x="0.130" y="0.120" z="${new_plate_thk}"/>
+    </link>
+  </xacro:macro>
+
+  <!-- ===== 배터리 층: 기존 맨 위판 위 파워뱅크 (판 중심) ===== -->
+  <joint name="battery_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="battery_link"/>
+    <origin xyz="${plate_cx} 0 ${base_top_meas + dual_lock_thk + battery_dz/2}" rpy="0 0 0"/>
+  </joint>
+
+  <link name="battery_link">
+    <visual>
+      <geometry><box size="${battery_dx} ${battery_dy} ${battery_dz}"/></geometry>
+      <material name="battery_black"/>
+    </visual>
+    <xacro:box_inertial m="${battery_mass}" x="${battery_dx}" y="${battery_dy}" z="${battery_dz}"/>
+  </link>
+
+  <!-- 판 ①: 45 mm 너트 위 (앞뒤 너트는 지지대 자리 옆 구멍, y = ±12 mm) -->
+  <xacro:new_plate name="mast_plate1" top_z="${plate1_top_z}"
+                   standoff_len="${plate1_top_z - new_plate_thk - base_top_meas}" front_dy="0.012"/>
+
+  <!-- ===== Jetson 층: 판 ① 위, 판 중심, 긴 변이 좌우, 포트가 뒤 ===== -->
   <joint name="jetson_joint" type="fixed">
     <parent link="base_link"/>
     <child link="jetson_link"/>
-    <origin xyz="${plate_cx} 0 ${plate_top_z + jetson_dz/2}" rpy="0 0 0"/>
+    <origin xyz="${plate_cx} 0 ${plate1_top_z + dual_lock_thk + jetson_dz/2}" rpy="0 0 0"/>
   </joint>
 
   <link name="jetson_link">
@@ -81,24 +139,8 @@
     <xacro:box_inertial m="${jetson_mass}" x="${jetson_dx}" y="${jetson_dy}" z="${jetson_dz}"/>
   </link>
 
-  <!-- ===== 새 판: 아래 층과 같은 간격, 같은 지지대 위치 ===== -->
-  <joint name="mast_plate_joint" type="fixed">
-    <parent link="base_link"/>
-    <child link="mast_plate_link"/>
-    <origin xyz="${plate_cx} 0 ${plate_top_z + mast_pitch - plate_thk/2}" rpy="0 0 0"/>
-  </joint>
-
-  <link name="mast_plate_link">
-    <xacro:octa_plate_shape tag="visual"/>
-    <!-- 지지대 6개: base_link 기준 (-96, ±24), (-8, ±64), (+32, ±24) mm -->
-    <xacro:standoff_visual x="-0.064" y="0.024"/>
-    <xacro:standoff_visual x="-0.064" y="-0.024"/>
-    <xacro:standoff_visual x="0.024"  y="0.064"/>
-    <xacro:standoff_visual x="0.024"  y="-0.064"/>
-    <xacro:standoff_visual x="0.064"  y="0.024"/>
-    <xacro:standoff_visual x="0.064"  y="-0.024"/>
-    <xacro:octa_plate_shape tag="collision"/>
-    <xacro:box_inertial m="${plate_mass}" x="0.130" y="0.120" z="${plate_thk}"/>
-  </link>
+  <!-- 판 ②: 60 mm 지지대 위 (원래 Burger 지지대 자리, 앞 두 개 y = ±24 mm), 위에 LiDAR -->
+  <xacro:new_plate name="mast_plate2" top_z="${plate2_top_z}"
+                   standoff_len="${plate2_top_z - new_plate_thk - plate1_top_z}" front_dy="0.024"/>
 
 </robot>

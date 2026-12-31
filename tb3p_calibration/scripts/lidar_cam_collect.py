@@ -31,7 +31,8 @@ import numpy as np
 import rclpy
 import yaml
 
-SCAN_HEIGHT = 0.233          # 바닥 위 LiDAR 스캔 높이 (m): 보드 중심을 여기에 둔다
+SCAN_HEIGHT = 0.296          # 바닥 위 LiDAR 스캔 높이 (m): 보드 중심을 여기에 둔다
+#                              (base_link 0.010 + sim_truth lidar z 0.286, 2층 마스트 2026-12-30)
 BOARD_CENTER = (0.1875, 0.1225, 0.0)   # 보드 원점(0번 태그 왼쪽 아래) 기준 보드 중심
 
 # (이름, 앞 거리 m, 옆 m(+왼쪽), yaw °(수직축), tilt °(보드 가로축, +면 위가 뒤로 젖혀짐))

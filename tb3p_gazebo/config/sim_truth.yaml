@@ -7,6 +7,7 @@
 # - 실행 중에는 /truth/tf_static 으로도 발행된다
 #
 # 공칭값 대비 차이 (위치 mm, 회전 deg roll/pitch/yaw)
+# (2026-12-30 공칭값을 2층 마스트 실측값으로 바꾸면서 정답도 같은 차이를 유지하도록 옮김)
 #   imu:    (+4, +3, +2)   (+0.5, -0.7, +1.0)
 #   lidar:  (-3, +4, +4)   (+0.3, -0.2, +2.0)
 #   camera: (+3, -6, +2)   (-1.0, +2.0, -1.5)
@@ -30,14 +31,14 @@ sensors:
   lidar:
     parent: base_link
     child: base_scan
-    xyz: [-0.035, 0.004, 0.223]
+    xyz: [-0.035, 0.004, 0.286]
     rpy: [0.00524, -0.00349, 0.03491]
     time_offset: 0.0
 
   camera:
     parent: base_link
     child: camera_bottom_screw_frame
-    xyz: [0.0532, -0.006, 0.1468]
+    xyz: [0.0525, -0.006, 0.192]
     rpy: [-0.01745, 0.03491, -0.02618]
     time_offset: 0.0
 
