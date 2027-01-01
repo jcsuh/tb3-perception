@@ -133,18 +133,20 @@ body_tilt:
 # ===== 실제 캘리브레이션 결과 (R 단계, 모두 끝나면 calibration.yaml로 합친다) =====
 calibration_results:
   imu_mount:                   # base_link -> imu_link (OpenCR ICM-20648), 2026-12-31 ~ 2027-01-01
-    rpy_deg: [-0.19, 0.09, 0.0]
-    sigma_deg: [0.3, 0.3, 10.0]  # roll·pitch는 몸 기울기 자 측정 ±0.3°가 좌우 (실행 간 흩어짐 0.06°, 0.04°)
+    rpy_deg: [-0.19, 0.07, 0.0]
+    sigma_deg: [0.3, 0.3, 7.0]   # roll·pitch는 몸 기울기 자 측정 ±0.3°가 좌우 (실행 간 흩어짐 0.05°, 0.04°)
     xyz: nominal               # 원심 가속도 추정은 ±60-80 mm라 못 씀 -> 설계값 (-0.032, 0, 0.068)
     method: >
       imu_mount_collect --real --flip --moves 5 --arcs 10 --arc-speed 0.1 --arc-rate 1.0,
       imu_mount_calib --up-from gyro --body-tilt-deg 0.0 -0.44.
-      roll·pitch = 회전·원 돌기 중 자이로 축(바닥 법선) 기울기 - 몸 기울기, 세 번 실행 평균
-      (roll -0.14/-0.26/-0.17, pitch -0.30/-0.37/-0.38 -> 평균 -0.19, -0.35; 몸 pitch -0.44를 빼서 +0.09).
-      yaw는 가속도(원 돌기 -12.4 ± 11.7°, 직진 +2.7 ± 16.1°)로 0과 구분 안 됨 -> 공칭 0.
+      roll·pitch = 회전·원 돌기 중 자이로 축(바닥 법선) 기울기 - 몸 기울기, 네 번 실행 평균
+      (roll -0.14/-0.26/-0.17/-0.18, pitch -0.30/-0.37/-0.38/-0.41 -> 평균 -0.19, -0.37;
+      몸 pitch -0.44를 빼서 +0.07).
+      yaw는 가속도로 0과 구분 안 됨 (원 돌기 real03 -12.4 ± 11.7°, real04 +5.1 ± 8.6°, 가중 평균
+      -1.0 ± 6.9°; 직진 +2.7 ± 16.1°, -4.6 ± 8.2°) -> 공칭 0.
       몸체 IMU는 자이로 z로 쓰므로 그 축 방향을 정하는 roll·pitch만 중요
-    accel_bias_xy_mps2: [0.147, -0.189]   # 중력 '위'와 자이로 축의 차이 (real03). |g| 10.48 m/s² (+6.8%)
-    runs: [real01, real02, real03]       # real01·02는 원 돌기가 바퀴 한계에 걸림, roll·pitch(자이로 축)만 사용
+    accel_bias_xy_mps2: [0.13, -0.18]    # 중력 '위'와 자이로 축의 차이 (real03 0.147/-0.189, real04 0.120/-0.178). |g| 10.47-10.48 m/s² (+6.7%)
+    runs: [real01, real02, real03, real04]  # real01·02는 원 돌기가 바퀴 한계에 걸림, roll·pitch(자이로 축)만 사용
 
 # ===== 바퀴 =====
 # turtlebot3_node가 burger.yaml의 wheels.radius/separation으로 오도메트리를 계산.
