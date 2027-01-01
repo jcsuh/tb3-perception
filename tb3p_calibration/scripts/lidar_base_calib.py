@@ -29,6 +29,14 @@ LiDAR와 카메라가 로봇 몸(base_link) 기준으로 어디에 어떻게 붙
       --wheels ~/umbmark_data/before2_wheels_ls.yaml
       --lidar-cam ~/lidar_cam_data/session13_result.yaml
       --truth ../../tb3p_gazebo/config/sim_truth.yaml                     (실제로는 한 줄로)
+
+실제 로봇 (R 단계):
+  python3 lidar_base_calib.py ~/lidar_base_data/real01.npz
+  - LiDAR-카메라 관계가 아직 없으면 --lidar-cam 없이 1) 손-눈만 푼다 -> LiDAR yaw, x, y
+    (z, roll, pitch는 공칭 그대로). 나중에 같은 NPZ에 --lidar-cam을 주면 2), 3)까지 한다.
+  - 몸 기울기: 실제 데이터(meta real)면 real.yaml의 body_tilt(자로 잰 값)를 쓴다.
+  - 스캔·바퀴 시각 어긋남: 실제 데이터면 A와 B의 회전각이 가장 잘 맞는 δ를 찾아 쓴다
+    (--scan-offset 숫자로 고정, 0이면 끔). --time을 주면 그 값을 쓴다.
 """
 import argparse
 import json
@@ -45,6 +53,7 @@ import yaml
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 NOMINAL = os.path.join(HERE, '..', '..', 'tb3p_description', 'config', 'calibration.yaml')
+REAL = os.path.join(HERE, '..', '..', 'tb3p_bringup', 'config', 'real.yaml')
 DEPTH = 'camera_depth_optical_frame'
 CASTER_X, CASTER_GAP = 0.081, 0.001        # imu_mount_calib.py와 같은 설계 치수
 PIVOT = np.array([0.0, 0.0, -0.010])       # 바퀴 접지점 (base_link 기준, base_joint z 0.010)
@@ -118,16 +127,31 @@ def solve_hand_eye(motions):
             'linear': init}
 
 
-def scan_motions(scan_t, scans, info, odo_t, odo, x0, gap=10, step=5, min_points=80,
-                 max_rms=0.02):
+def scan_angles(data):
     """
-    스캔 gap개 간격(약 1초)마다 몸 움직임 A(오도메트리)와 LiDAR 움직임 B(ICP)를 짝짓는다.
+    스캔마다 (angle_min, angle_increment) 배열 2개.
+
+    실제 LDS-03은 스캔마다 점 개수(399-401)와 간격이 달라 스캔별 값을 저장한다 (scan_amin, scan_inc).
+    예전(시뮬레이션) 파일은 meta['scan'] 하나를 모든 스캔에 쓴다.
+    """
+    n = len(data['scan_t'])
+    if 'scan_amin' in data:
+        return np.asarray(data['scan_amin'], float), np.asarray(data['scan_inc'], float)
+    info = data['meta']['scan']
+    return np.full(n, info['angle_min']), np.full(n, info['angle_increment'])
+
+
+def scan_icp(scan_t, scans, angles, odo_t, odo, x0, gap=10, step=5, min_points=80,
+             max_rms=0.02):
+    """
+    스캔 gap개 간격(약 1초)마다 LiDAR 움직임 B를 ICP로 구한다.
 
     ICP 초기값은 오도메트리 움직임을 공칭 LiDAR 자세 x0로 옮긴 값 (B ≈ x0⁻¹ A x0).
-    돌려주는 값: ([(A, B)], 쓴 쌍 수, 버린 쌍 수)
+    돌려주는 값: ([(i, j, B)], 버린 쌍 수)
     """
     pose = odom_at(scan_t, odo_t, odo)
-    pts = [sm.scan_points(r, info['angle_min'], info['angle_increment']) for r in scans]
+    amin, inc = angles
+    pts = [sm.scan_points(r, a0, da) for r, a0, da in zip(scans, amin, inc)]
     x0_inv = np.linalg.inv(x0)
     out, bad = [], 0
     for i in range(0, len(scans) - gap, step):
@@ -138,7 +162,55 @@ def scan_motions(scan_t, scans, info, odo_t, odo, x0, gap=10, step=5, min_points
         if n < min_points or not np.isfinite(rms) or rms > max_rms:
             bad += 1
             continue
-        out.append((a, se2(*res)))
+        out.append((i, j, se2(*res)))
+    return out, bad
+
+
+def pair_motions(icp, scan_t, odo_t, odo, offset=0.0):
+    """ICP 결과에 몸 움직임 A(스캔 시각 + offset의 오도메트리)를 짝지어 [(A, B)]."""
+    pose = odom_at(np.asarray(scan_t) + offset, odo_t, odo)
+    return [(np.linalg.inv(se2(*pose[i])) @ se2(*pose[j]), b) for i, j, b in icp]
+
+
+def rotation_mismatch(icp, scan_t, odo_t, odo, offset):
+    """회전각은 장착 자세와 상관없이 A와 B가 같아야 한다 -> 차이의 RMS (rad)."""
+    d = [wrap(se2_params(a)[2] - se2_params(b)[2])
+         for a, b in pair_motions(icp, scan_t, odo_t, odo, offset)]
+    return float(np.sqrt(np.mean(np.square(d))))
+
+
+def find_scan_offset(icp, scan_t, odo_t, odo, span=0.15, step=0.0025):
+    """
+    스캔 시각과 바퀴 시각의 어긋남 δ (s): A(t+δ)의 회전각이 B와 가장 잘 맞는 값.
+
+    돌려주는 값: (δ, δ=0일 때 RMS, δ일 때 RMS). 회전이 바뀌는 순간(가속·감속)이 많을수록 잘 잡힌다.
+    """
+    cands = np.arange(-span, span + step / 2, step)
+    cost = np.array([rotation_mismatch(icp, scan_t, odo_t, odo, c) for c in cands])
+    k = int(np.argmin(cost))
+    if 0 < k < len(cands) - 1:              # 포물선으로 칸 사이 값
+        c0, c1, c2 = cost[k - 1:k + 2]
+        den = c0 - 2 * c1 + c2
+        shift = 0.5 * (c0 - c2) / den if den > 0 else 0.0
+    else:
+        shift = 0.0
+    best = float(cands[k] + shift * step)
+    return best, rotation_mismatch(icp, scan_t, odo_t, odo, 0.0), float(cost[k])
+
+
+def scan_motions(scan_t, scans, info, odo_t, odo, x0, gap=10, step=5, min_points=80,
+                 max_rms=0.02):
+    """
+    스캔 gap개 간격(약 1초)마다 몸 움직임 A(오도메트리)와 LiDAR 움직임 B(ICP)를 짝짓는다.
+
+    info: meta['scan'] dict 하나(모든 스캔 같은 각도) 또는 scan_angles()의 배열 2개.
+    돌려주는 값: ([(A, B)], 쓴 쌍 수, 버린 쌍 수)
+    """
+    if isinstance(info, dict):
+        n = len(scans)
+        info = (np.full(n, info['angle_min']), np.full(n, info['angle_increment']))
+    icp, bad = scan_icp(scan_t, scans, info, odo_t, odo, x0, gap, step, min_points, max_rms)
+    out = pair_motions(icp, scan_t, odo_t, odo)
     return out, len(out), bad
 
 
@@ -264,6 +336,21 @@ def lidar_in_level(t_base_lidar, body_tilt):
     return math.atan2(r[1, 0], r[0, 0]), float(q[0]), float(q[1])
 
 
+def lidar_from_hand_eye(he, t_base_lidar0, body_tilt):
+    """손-눈 (수평 yaw, x, y)에 맞게 공칭 LiDAR 자세의 yaw, x, y만 바꾼다 (roll, pitch, z는 공칭)."""
+    xyz0, rpy0 = cm.from_matrix(t_base_lidar0)
+
+    def pose(p):
+        return cm.to_matrix([p[1], p[2], xyz0[2]], [rpy0[0], rpy0[1], p[0]])
+
+    def res(p):
+        yaw, qx, qy = lidar_in_level(pose(p), body_tilt)
+        return [wrap(yaw - he['phi']), qx - he['p'][0], qy - he['p'][1]]
+
+    sol = least_squares(res, [rpy0[2], xyz0[0], xyz0[1]])
+    return pose(sol.x)
+
+
 def make_pose(x):
     """[회전 벡터 3, 위치 3] -> 4x4."""
     t = np.eye(4)
@@ -323,11 +410,15 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('data', help='lidar_base_collect.py가 만든 NPZ')
     ap.add_argument('--wheels', default=NOMINAL, help='바퀴 값 YAML (세션 15–16 결과 권장)')
-    ap.add_argument('--lidar-cam', required=True, help='lidar_cam_calib.py의 *_result.yaml')
+    ap.add_argument('--lidar-cam', default='',
+                    help='lidar_cam_calib.py의 *_result.yaml (없으면 손-눈만: LiDAR yaw, x, y)')
     ap.add_argument('--calib', default=NOMINAL, help='공칭 캘리브레이션 (초기값과 비교)')
     ap.add_argument('--time', default='', help='time_offset_estimate.py 결과 (시각 보정, 선택)')
     ap.add_argument('--body-tilt-deg', type=float, nargs=2, default=None,
-                    help='몸 기울기 roll pitch (°, 기본: 캐스터 설계 치수로 계산)')
+                    help='몸 기울기 roll pitch (°, 기본: 실제 데이터면 real.yaml body_tilt, '
+                         '시뮬레이션이면 캐스터 설계 치수로 계산)')
+    ap.add_argument('--scan-offset', default='',
+                    help='스캔 시각 + δ = 바퀴 시각 (s). 숫자 또는 auto (기본: 실제 데이터면 auto, 아니면 0)')
     ap.add_argument('--gap', type=int, default=10, help='손-눈 비교 간격 (스캔 수, 10 = 약 1초)')
     ap.add_argument('--floor-frames', choices=['all', 'still'], default='all',
                     help='바닥 평면 후보 영상 (still: 서 있을 때만). 어느 쪽이든 믿을 만한 장만 고름')
@@ -338,15 +429,15 @@ def main():
     data = load(args.data)
     meta = data['meta']
     nominal = cm.load(args.calib)
-    body = (tuple(math.radians(v) for v in args.body_tilt_deg) if args.body_tilt_deg
-            else (0.0, -math.atan2(CASTER_GAP, CASTER_X)))
-    lc = cm.load(args.lidar_cam)
-    t_color_lidar = np.array(lc['matrix'], dtype=float)
-    edges = cm.urdf_edges(cm.run_xacro(args.calib))
-    t_color_depth = cm.relative(edges, cm.COLOR, DEPTH)
-    t_screw_color = cm.relative(edges, cm.SCREW, cm.COLOR)
+    real = bool(meta.get('real', False))
+    if args.body_tilt_deg:
+        body = tuple(math.radians(v) for v in args.body_tilt_deg)
+    elif real:
+        bt = cm.load(REAL)['body_tilt']
+        body = (math.radians(bt['roll_deg']), math.radians(bt['pitch_deg']))
+    else:
+        body = (0.0, -math.atan2(CASTER_GAP, CASTER_X))
     t_base_lidar0 = cm.sensor_matrix(nominal, 'lidar')
-    t_base_color0 = cm.sensor_matrix(nominal, 'camera') @ t_screw_color
 
     # 시각 보정 (calibration.yaml 약속: 센서 시각 + time_offset = IMU 기준 시각)
     off_w = off_l = 0.0
@@ -359,8 +450,20 @@ def main():
     jt = data['joint'][:, 0] + off_w
     odo = wo.integrate(data['joint'][:, 1], data['joint'][:, 2], wheels)
     yaw0, x0, y0 = lidar_in_level(t_base_lidar0, body)
-    motions, used, bad = scan_motions(data['scan_t'] + off_l, data['scan_r'], meta['scan'],
-                                      jt, odo, se2(x0, y0, yaw0), gap=args.gap)
+    scan_t = data['scan_t'] + off_l
+    icp, bad = scan_icp(scan_t, data['scan_r'], scan_angles(data), jt, odo,
+                        se2(x0, y0, yaw0), gap=args.gap)
+    if len(icp) < 20:
+        raise SystemExit(f'ICP가 맞은 쌍이 {len(icp)}개뿐 (버린 쌍 {bad}개): 벽·가구가 보이는 방인가?')
+    mode = args.scan_offset or ('auto' if real and not args.time else '0')
+    if mode == 'auto':
+        delta, rms0, rms1 = find_scan_offset(icp, scan_t, jt, odo)
+        print(f'[0] 스캔-바퀴 시각 어긋남 δ = {delta * 1000:+.1f} ms '
+              f'(회전각 차이 RMS {math.degrees(rms0):.3f}° -> {math.degrees(rms1):.3f}°)')
+    else:
+        delta = float(mode)
+    motions = pair_motions(icp, scan_t, jt, odo, delta)
+    used = len(motions)
     he = solve_hand_eye(motions)
     print(f'[1] 손-눈 (스캔 {args.gap}개 간격 쌍 {used}개, ICP 실패로 뺀 쌍 {bad}개)')
     phi_d, sphi_d = math.degrees(he['phi']), math.degrees(he['std_phi'])
@@ -370,6 +473,42 @@ def main():
           f'{x0 * 1000:+.1f}, {y0 * 1000:+.1f} mm)')
     rms = he['rms_mm']
     print(f'    잔차 RMS {rms:.2f} mm (A·X와 X·B의 이동 차이)')
+    print(f'    몸 기울기 roll {math.degrees(body[0]):+.3f}°, pitch {math.degrees(body[1]):+.3f}°')
+    he_entry = {'yaw_deg': math.degrees(he['phi']), 'x_mm': he['p'][0] * 1000,
+                'y_mm': he['p'][1] * 1000, 'std_yaw_deg': math.degrees(he['std_phi']),
+                'std_x_mm': he['std_p'][0] * 1000, 'std_y_mm': he['std_p'][1] * 1000,
+                'pairs': used, 'rms_mm': he['rms_mm'], 'scan_offset_s': delta}
+    out = args.out or os.path.splitext(args.data)[0] + '_lidar_base.yaml'
+
+    if not args.lidar_cam:
+        t_base_lidar = lidar_from_hand_eye(he, t_base_lidar0, body)
+        rot, pos = cm.difference(t_base_lidar0, t_base_lidar)
+        print(f'    -> LiDAR 공칭 대비 변화 회전 {rot:.3f}°, 위치 {pos:.1f} mm '
+              '(z, roll, pitch는 공칭 그대로)')
+        if args.truth:
+            tyaw, tx, ty = lidar_in_level(cm.sensor_matrix(cm.load(args.truth), 'lidar'), body)
+            print(f'[정답과 비교] 손-눈: yaw 오차 {math.degrees(wrap(he["phi"] - tyaw)):+.3f}°, '
+                  f'x {(he["p"][0] - tx) * 1000:+.1f} mm, y {(he["p"][1] - ty) * 1000:+.1f} mm')
+        print(f'    (깊이 영상 {len(data["depth"])}장은 --lidar-cam을 줄 때 바닥 평면에 쓴다)')
+        result = {
+            'source': 'estimated',
+            'note': (f'lidar_base_calib.py ({args.data}): 손-눈만 (LiDAR yaw, x, y). '
+                     'z, roll, pitch는 공칭'),
+            'sensors': {'lidar': pose_entry('base_link', cm.LIDAR, t_base_lidar)},
+            'hand_eye': he_entry,
+            'body_tilt_deg': [math.degrees(v) for v in body],
+        }
+        with open(out, 'w') as f:
+            yaml.safe_dump(result, f, sort_keys=False, allow_unicode=True)
+        print(f'saved {out}')
+        return
+
+    lc = cm.load(args.lidar_cam)
+    t_color_lidar = np.array(lc['matrix'], dtype=float)
+    edges = cm.urdf_edges(cm.run_xacro(args.calib))
+    t_color_depth = cm.relative(edges, cm.COLOR, DEPTH)
+    t_screw_color = cm.relative(edges, cm.SCREW, cm.COLOR)
+    t_base_color0 = cm.sensor_matrix(nominal, 'camera') @ t_screw_color
 
     # 2) 바닥
     k = np.array(meta['K']).reshape(3, 3)
@@ -446,17 +585,13 @@ def main():
         e_x, e_y = (he['p'][0] - tx) * 1000, (he['p'][1] - ty) * 1000
         print(f'    손-눈만: yaw 오차 {e_yaw:+.3f}°, x {e_x:+.1f} mm, y {e_y:+.1f} mm')
 
-    out = args.out or os.path.splitext(args.data)[0] + '_lidar_base.yaml'
     result = {
         'source': 'estimated',
         'note': (f'lidar_base_calib.py ({args.data}): 손-눈(LiDAR yaw, x, y) + 바닥 평면'
                  f'(카메라 roll, pitch, 높이) + LiDAR-카메라 관계 ({args.lidar_cam})'),
         'sensors': {'lidar': pose_entry('base_link', cm.LIDAR, t_base_lidar),
                     'camera': pose_entry('base_link', cm.SCREW, t_base_screw)},
-        'hand_eye': {'yaw_deg': math.degrees(he['phi']), 'x_mm': he['p'][0] * 1000,
-                     'y_mm': he['p'][1] * 1000, 'std_yaw_deg': math.degrees(he['std_phi']),
-                     'std_x_mm': he['std_p'][0] * 1000, 'std_y_mm': he['std_p'][1] * 1000,
-                     'pairs': used, 'rms_mm': he['rms_mm']},
+        'hand_eye': he_entry,
         'floor': {'distance_mm': -d_c * 1000, 'normal_depth_frame': [float(v) for v in n_c],
                   'frames': int(use.sum()), 'frames_kind': args.floor_frames,
                   'body_tilt_deg': [math.degrees(v) for v in body]},

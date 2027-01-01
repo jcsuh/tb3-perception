@@ -17,6 +17,12 @@ LiDAR 스캔 매칭에 벽과 기둥이 필요해서 turtlebot3_world(기본 월
 
 사용 예 (sim.launch.py 실행 중, turtlebot3_world):
   python3 lidar_base_collect.py
+실제 로봇 (rpi.launch.py + jetson.launch.py 실행 중, 벽과 가구가 있는 방, Jetson에서 실행):
+  python3 lidar_base_collect.py --real --out ~/lidar_base_data/real01.npz
+  --real: 벽시계, 바퀴 한계(0.20 m/s) 안으로 속도를 줄인다 (원 돌기는 ω를 지키고 v를 줄임).
+  깊이 영상을 받으므로 Jetson에서 실행한다 (개발 PC면 Wi-Fi로 초당 약 24 MB). 카메라 없이 LiDAR만
+  모으려면 --no-depth (개발 PC에서도 됨).
+  LDS-03은 스캔마다 점 개수가 399-401개로 달라서 스캔별 각도(angle_min, angle_increment)도 저장한다
 """
 import argparse
 import json
@@ -33,6 +39,17 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image, JointState, LaserScan
 
 DEPTH = '/camera/camera/depth/image_rect_raw'
+
+
+WHEEL_MAX = 0.20       # 실제 Burger 바퀴 최고 선속도 0.22 m/s에서 여유를 둔 값
+HALF_TRACK = 0.08      # 바퀴 간격의 절반 (m)
+
+
+def limit_wheels(v, w, wheel_max=WHEEL_MAX):
+    """바깥 바퀴 = |v| + |ω|·0.08 이 wheel_max를 넘지 않게: 회전은 지키고 전진 속도를 줄인다."""
+    w = max(-wheel_max / HALF_TRACK, min(wheel_max / HALF_TRACK, w))
+    v_max = max(0.0, wheel_max - abs(w) * HALF_TRACK)
+    return max(-v_max, min(v_max, v)), w
 
 
 def stamp(msg):
@@ -58,10 +75,11 @@ class Collector(Node):
     def __init__(self, args):
         super().__init__('lidar_base_collect',
                          parameter_overrides=[Parameter('use_sim_time', Parameter.Type.BOOL,
-                                                        True)])
+                                                        not args.real)])
         self.args = args
         self.wander = Wander(args.seed)
         self.joint, self.truth, self.scan_t, self.scan_r = [], [], [], []
+        self.scan_amin, self.scan_inc = [], []
         self.depth, self.depth_t = [], []
         self.scan_info, self.k, self.last_scan = None, None, None
         self.t0, self.done, self.last_depth = None, False, -1e9
@@ -69,9 +87,10 @@ class Collector(Node):
         sensor = qos_profile_sensor_data
         self.create_subscription(LaserScan, '/scan', self.on_scan, sensor)
         self.create_subscription(JointState, '/joint_states', self.on_joint, sensor)
-        self.create_subscription(Image, DEPTH, self.on_depth, sensor)
-        self.create_subscription(CameraInfo, DEPTH.rsplit('/', 1)[0] + '/camera_info',
-                                 self.on_info, sensor)
+        if not args.no_depth:          # 구독만 해도 영상이 전송되므로 안 쓸 때는 구독하지 않는다
+            self.create_subscription(Image, DEPTH, self.on_depth, sensor)
+            self.create_subscription(CameraInfo, DEPTH.rsplit('/', 1)[0] + '/camera_info',
+                                     self.on_info, sensor)
         self.create_subscription(Odometry, '/truth/odom', self.on_truth, sensor)
         self.pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
         self.create_timer(0.05, self.on_tick)
@@ -83,6 +102,8 @@ class Collector(Node):
         if self.t0 is not None and not self.done:
             self.scan_t.append(stamp(m))
             self.scan_r.append(np.asarray(m.ranges, dtype=np.float32))
+            self.scan_amin.append(m.angle_min)
+            self.scan_inc.append(m.angle_increment)
 
     def on_joint(self, m):
         try:
@@ -123,7 +144,7 @@ class Collector(Node):
         if self.done:
             return
         t = self.get_clock().now().nanoseconds * 1e-9
-        if t <= 0 or self.last_scan is None or self.k is None:
+        if t <= 0 or self.last_scan is None or (self.k is None and not self.args.no_depth):
             return
         if self.t0 is None:
             self.t0 = t
@@ -143,7 +164,8 @@ class Collector(Node):
             self.send(0.0, 0.0)
             return
         self.stopped_since = None
-        self.send(*self.wander.step(t, self.last_scan))
+        v, w = self.wander.step(t, self.last_scan)
+        self.send(*(limit_wheels(v, w) if self.args.real else (v, w)))
 
 
 def main():
@@ -156,6 +178,9 @@ def main():
     ap.add_argument('--stop-every', type=float, default=12.0, help='이만큼 달린 뒤 멈춤 (s)')
     ap.add_argument('--stop-time', type=float, default=0.0, help='멈추는 시간 (s, 0 = 안 멈춤)')
     ap.add_argument('--seed', type=int, default=24, help='돌아다니기 무작위 씨앗')
+    ap.add_argument('--real', action='store_true',
+                    help='실제 로봇: 벽시계, 바퀴 한계 안으로 속도 제한')
+    ap.add_argument('--no-depth', action='store_true', help='깊이 영상 없이 스캔·바퀴만')
     ap.add_argument('--out', default=os.path.expanduser('~/lidar_base_data/session24.npz'))
     args = ap.parse_args()
     rclpy.init()
@@ -167,13 +192,19 @@ def main():
         pass
     for _ in range(5):
         node.send(0.0, 0.0)
-    if not node.scan_t or not node.depth:
-        raise SystemExit('기록이 비어 있음 (시뮬레이션이 켜져 있나?)')
+    if not node.scan_t or (not node.depth and not args.no_depth):
+        raise SystemExit('기록이 비어 있음 (시뮬레이션이나 카메라가 켜져 있나?)')
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     meta = {'scan': node.scan_info, 'K': node.k, 'stride': args.stride,
-            'duration': args.duration, 'seed': args.seed}
+            'duration': args.duration, 'seed': args.seed, 'real': args.real}
+    # 스캔마다 점 개수가 다를 수 있어(LDS-03) 가장 긴 것에 맞춰 NaN으로 채운다
+    n_max = max(len(r) for r in node.scan_r)
+    scan_r = np.full((len(node.scan_r), n_max), np.nan, dtype=np.float32)
+    for i, r in enumerate(node.scan_r):
+        scan_r[i, :len(r)] = r
     np.savez_compressed(args.out, meta=json.dumps(meta), joint=np.array(node.joint),
-                        scan_t=np.array(node.scan_t), scan_r=np.array(node.scan_r),
+                        scan_t=np.array(node.scan_t), scan_r=scan_r,
+                        scan_amin=np.array(node.scan_amin), scan_inc=np.array(node.scan_inc),
                         depth=np.array(node.depth), depth_t=np.array(node.depth_t),
                         truth=np.array(node.truth))
     print(f'saved {args.out}: 스캔 {len(node.scan_t)}개, 바퀴 {len(node.joint)}개, '
