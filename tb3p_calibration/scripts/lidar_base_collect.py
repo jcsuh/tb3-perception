@@ -83,6 +83,7 @@ class Collector(Node):
         self.depth, self.depth_t = [], []
         self.scan_info, self.k, self.last_scan = None, None, None
         self.t0, self.done, self.last_depth = None, False, -1e9
+        self.last_wait_log = -1e9
         self.stopped_since = None         # 멈춘 시각 (달리는 중이면 None)
         sensor = qos_profile_sensor_data
         self.create_subscription(LaserScan, '/scan', self.on_scan, sensor)
@@ -145,6 +146,14 @@ class Collector(Node):
             return
         t = self.get_clock().now().nanoseconds * 1e-9
         if t <= 0 or self.last_scan is None or (self.k is None and not self.args.no_depth):
+            if t > 0 and t - self.last_wait_log > 3.0:     # 무엇을 기다리는지 3초마다 알림
+                missing = [name for name, ok in (
+                    ('/scan', self.last_scan is not None),
+                    (DEPTH.rsplit('/', 1)[0] + '/camera_info',
+                     self.args.no_depth or self.k is not None)) if not ok]
+                self.get_logger().info(f'기다리는 중: {", ".join(missing)} 아직 안 들어옴 '
+                                       '(깊이가 안 나오면 --no-depth로 스캔·바퀴만 모을 수 있음)')
+                self.last_wait_log = t
             return
         if self.t0 is None:
             self.t0 = t
