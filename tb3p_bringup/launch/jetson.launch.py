@@ -17,6 +17,9 @@ RPi에서는 rpi.launch.py를 실행한다 (TurtleBot3 기본 robot_state_publis
         color:=false                         컬러 영상 끄기 (USB 대역폭·전력 절반 이하)
         depth_profile:=640x480x15            깊이 해상도·주기 낮추기 (기본 848x480x30)
         color_profile:=640x480x15            컬러 해상도·주기 낮추기 (기본 1280x720x30)
+      Kalibr 녹화 (IR 카메라 2개 + IMU, 프로젝터 점 무늬 끔):
+        ros2 launch tb3p_bringup jetson.launch.py initial_reset:=true color:=false depth:=false \
+            infra:=true emitter:=0 infra_profile:=848x480x15
 """
 import os
 
@@ -46,6 +49,13 @@ def generate_launch_description():
                               description='깊이 영상 폭x높이x주기'),
         DeclareLaunchArgument('color_profile', default_value='1280x720x30',
                               description='컬러 영상 폭x높이x주기'),
+        DeclareLaunchArgument('depth', default_value='true', description='깊이 영상 켜기'),
+        DeclareLaunchArgument('infra', default_value='false',
+                              description='IR 카메라 2개 켜기 (Kalibr 스테레오·카메라-IMU용)'),
+        DeclareLaunchArgument('infra_profile', default_value='848x480x30',
+                              description='IR 영상 폭x높이x주기'),
+        DeclareLaunchArgument('emitter', default_value='1',
+                              description='IR 프로젝터 (0 = 끔: Kalibr 때 점 무늬가 태그를 가림)'),
 
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(description_launch),
@@ -73,6 +83,11 @@ def generate_launch_description():
                 'enable_color': LaunchConfiguration('color'),
                 'depth_module.depth_profile': LaunchConfiguration('depth_profile'),
                 'rgb_camera.color_profile': LaunchConfiguration('color_profile'),
+                'enable_depth': LaunchConfiguration('depth'),
+                'enable_infra1': LaunchConfiguration('infra'),
+                'enable_infra2': LaunchConfiguration('infra'),
+                'depth_module.infra_profile': LaunchConfiguration('infra_profile'),
+                'depth_module.emitter_enabled': LaunchConfiguration('emitter'),
             },
             condition=IfCondition(LaunchConfiguration('camera')),
         ),
