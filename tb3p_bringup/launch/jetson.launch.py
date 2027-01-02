@@ -12,6 +12,11 @@ RPi에서는 rpi.launch.py를 실행한다 (TurtleBot3 기본 robot_state_publis
 
 사용: ros2 launch tb3p_bringup jetson.launch.py
       카메라 없이 TF만: camera:=false
+      카메라 문제 찾기 (깊이 스트림이 안 켜질 때):
+        initial_reset:=true                  시작할 때 카메라를 한 번 리셋 (USB 재연결과 같음, 몇 초 더 걸림)
+        color:=false                         컬러 영상 끄기 (USB 대역폭·전력 절반 이하)
+        depth_profile:=640x480x15            깊이 해상도·주기 낮추기 (기본 848x480x30)
+        color_profile:=640x480x15            컬러 해상도·주기 낮추기 (기본 1280x720x30)
 """
 import os
 
@@ -34,6 +39,13 @@ def generate_launch_description():
                               description='센서 위치를 읽을 캘리브레이션 YAML 경로'),
         DeclareLaunchArgument('camera', default_value='true',
                               description='false면 D435i 드라이버를 띄우지 않는다'),
+        DeclareLaunchArgument('initial_reset', default_value='false',
+                              description='true면 시작할 때 카메라를 리셋한다'),
+        DeclareLaunchArgument('color', default_value='true', description='컬러 영상 켜기'),
+        DeclareLaunchArgument('depth_profile', default_value='848x480x30',
+                              description='깊이 영상 폭x높이x주기'),
+        DeclareLaunchArgument('color_profile', default_value='1280x720x30',
+                              description='컬러 영상 폭x높이x주기'),
 
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(description_launch),
@@ -42,7 +54,7 @@ def generate_launch_description():
                               'use_sim_time': 'false'}.items(),
         ),
 
-        # forwarding=False: 위의 calib_file, camera 같은 인자를 rs_launch.py에 넘기지 않는다.
+        # forwarding=False: 위의 calib_file, camera 같은 인자를 그대로 rs_launch.py에 넘기지 않는다.
         # (넘기면 rs_launch.py가 "Parameter ... is not supported" 경고를 잔뜩 찍는다)
         GroupAction(
             [IncludeLaunchDescription(
@@ -54,6 +66,14 @@ def generate_launch_description():
                                   'unite_imu_method': '2'}.items(),
             )],
             forwarding=False,
+            # forwarding=False는 그룹 안의 설정을 비운다. 카메라 인자는 rs_launch.py의 이름으로
+            # 바꿔 그룹에 넣는다 (비우기 전에 계산됨)
+            launch_configurations={
+                'initial_reset': LaunchConfiguration('initial_reset'),
+                'enable_color': LaunchConfiguration('color'),
+                'depth_module.depth_profile': LaunchConfiguration('depth_profile'),
+                'rgb_camera.color_profile': LaunchConfiguration('color_profile'),
+            },
             condition=IfCondition(LaunchConfiguration('camera')),
         ),
     ])
