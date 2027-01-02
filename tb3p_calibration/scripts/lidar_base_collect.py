@@ -80,6 +80,7 @@ class Collector(Node):
         self.wander = Wander(args.seed)
         self.joint, self.truth, self.scan_t, self.scan_r = [], [], [], []
         self.scan_amin, self.scan_inc = [], []
+        self.scan_timing = []        # (time_increment, scan_time): 빔 사이·한 바퀴 시간 (드라이버가 주면)
         self.depth, self.depth_t = [], []
         self.scan_info, self.k, self.last_scan = None, None, None
         self.t0, self.done, self.last_depth = None, False, -1e9
@@ -105,6 +106,7 @@ class Collector(Node):
             self.scan_r.append(np.asarray(m.ranges, dtype=np.float32))
             self.scan_amin.append(m.angle_min)
             self.scan_inc.append(m.angle_increment)
+            self.scan_timing.append((m.time_increment, m.scan_time))
 
     def on_joint(self, m):
         try:
@@ -214,6 +216,7 @@ def main():
     np.savez_compressed(args.out, meta=json.dumps(meta), joint=np.array(node.joint),
                         scan_t=np.array(node.scan_t), scan_r=scan_r,
                         scan_amin=np.array(node.scan_amin), scan_inc=np.array(node.scan_inc),
+                        scan_timing=np.array(node.scan_timing),
                         depth=np.array(node.depth), depth_t=np.array(node.depth_t),
                         truth=np.array(node.truth))
     print(f'saved {args.out}: 스캔 {len(node.scan_t)}개, 바퀴 {len(node.joint)}개, '

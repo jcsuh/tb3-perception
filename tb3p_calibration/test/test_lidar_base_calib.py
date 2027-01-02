@@ -109,24 +109,27 @@ ROOM = np.array([[-1.5, -1.2, 1.5, -1.2], [1.5, -1.2, 1.5, 1.3], [1.5, 1.3, -1.5
 
 
 def cast(origin, angles):
-    """2D 광선 던지기: 원점에서 각 방향으로 가장 가까운 벽까지 거리."""
+    """2D 광선 던지기: 원점(2 또는 빔마다 N x 2)에서 각 방향으로 가장 가까운 벽까지 거리."""
+    origin = np.broadcast_to(np.asarray(origin, dtype=float), (len(angles), 2))
     d = np.column_stack([np.cos(angles), np.sin(angles)])
     p, q = ROOM[:, :2], ROOM[:, 2:]
     e = q - p
-    w = p - origin
+    w = p[None, :, :] - origin[:, None, :]
     den = d[:, None, 0] * e[None, :, 1] - d[:, None, 1] * e[None, :, 0]
     with np.errstate(divide='ignore', invalid='ignore'):
-        t = (w[None, :, 0] * e[None, :, 1] - w[None, :, 1] * e[None, :, 0]) / den
-        s = (w[None, :, 0] * d[:, None, 1] - w[None, :, 1] * d[:, None, 0]) / den
+        t = (w[..., 0] * e[None, :, 1] - w[..., 1] * e[None, :, 0]) / den
+        s = (w[..., 0] * d[:, None, 1] - w[..., 1] * d[:, None, 0]) / den
     t = np.where((t > 0) & (s >= 0) & (s <= 1), t, np.inf)
     return t.min(axis=1)
 
 
-def fake_run(x_lidar, lag, seconds=90.0, seed=5):
+def fake_run(x_lidar, lag, seconds=90.0, seed=5, sweep=0.0, direction=1):
     """
     실제 LDS-03처럼 만든 기록: 스캔 10 Hz, 스캔마다 점 399-401개, 거리 잡음 5 mm.
 
     스캔 시각 = 실제 시각 + lag (바퀴 시각은 정확). 돌아다니기는 ω가 자주 바뀌는 원 운동.
+    sweep > 0이면 실제 LiDAR처럼 빔 k를 스캔 시각 + direction·(k/n)·sweep 에 찍는다
+    (direction -1: 마지막 빔부터 찍음) -> 도는 동안 스캔이 휜다.
     돌려주는 값: (scan_t, 채운 거리 배열, (angle_min, angle_increment), odo_t, odo)
     """
     rng = np.random.default_rng(seed)
@@ -148,11 +151,17 @@ def fake_run(x_lidar, lag, seconds=90.0, seed=5):
     scan_true = np.arange(0.5, seconds - 0.5, 0.1)
     scans, amin, inc = [], [], []
     for ts in scan_true:
-        px, py, th = [np.interp(ts, t, pose[:, k]) for k in range(3)]
-        lp = se2_mat(px, py, th) @ x_lidar
         n = int(rng.integers(399, 402))
-        a = -math.pi + 2 * math.pi / n * np.arange(n)
-        r = cast(lp[:2, 2], a + math.atan2(lp[1, 0], lp[0, 0])) + rng.normal(0, 0.005, n)
+        kk = np.arange(n)
+        frac = kk / n if direction > 0 else (n - 1 - kk) / n
+        tb = ts + frac * sweep
+        px, py, th = [np.interp(tb, t, pose[:, k]) for k in range(3)]
+        c, s = np.cos(th), np.sin(th)
+        ox = px + c * x_lidar[0, 2] - s * x_lidar[1, 2]
+        oy = py + s * x_lidar[0, 2] + c * x_lidar[1, 2]
+        yaw_l = th + math.atan2(x_lidar[1, 0], x_lidar[0, 0])
+        a = -math.pi + 2 * math.pi / n * kk
+        r = cast(np.column_stack([ox, oy]), a + yaw_l) + rng.normal(0, 0.005, n)
         scans.append(r)
         amin.append(-math.pi)
         inc.append(2 * math.pi / n)
@@ -200,3 +209,54 @@ def test_lidar_from_hand_eye_keeps_height_roll_pitch():
     got = lb.lidar_from_hand_eye({'phi': yaw, 'p': (qx, qy)}, t0, body)
     rot, pos = cm.difference(got, truth)
     assert rot < 1e-6 and pos < 1e-6
+
+
+def wheel_angles(odo_t, odo, wheels):
+    """몸 자세 기록 -> 그렇게 움직이려면 돌았어야 할 바퀴 각도 (joint N x 3)."""
+    ds = np.r_[0.0, np.hypot(np.diff(odo[:, 0]), np.diff(odo[:, 1]))]
+    dth = np.r_[0.0, np.diff(odo[:, 2])]
+    half = wheels['separation'] / 2
+    left = np.cumsum((ds - dth * half) / wheels['radius_left'])
+    right = np.cumsum((ds + dth * half) / wheels['radius_right'])
+    return np.column_stack([odo_t, left, right])
+
+
+def test_wheel_fit_removes_separation_bias():
+    x_true = lb.se2(-0.035, 0.004, math.radians(1.5))
+    scan_t, scans, angles, odo_t, odo = fake_run(x_true, 0.0)
+    true = {'radius_left': 0.0328, 'radius_right': 0.0332, 'separation': 0.1640}
+    nominal = {'radius_left': 0.033, 'radius_right': 0.033, 'separation': 0.160}
+    joint = wheel_angles(odo_t, odo, true)[::5]          # 20 Hz
+    odo_nom = lb.wo.integrate(joint[:, 1], joint[:, 2], nominal)
+    icp, _ = lb.scan_icp(scan_t, scans, angles, joint[:, 0], odo_nom, lb.se2(-0.032, 0, 0))
+    he_nom = lb.solve_hand_eye(lb.pair_motions(icp, scan_t, joint[:, 0], odo_nom))
+    fit, rms = lb.fit_wheel_rotation(icp, scan_t, joint[:, 0], lb.unwrap_wheels(joint), nominal)
+    # 간격은 평균 반지름을 공칭(0.033)으로 둔 값: 0.164 x 0.033 / 0.033 = 0.164
+    assert abs(fit['separation'] - 0.164) < 0.0005
+    assert abs(fit['radius_right'] / fit['radius_left'] - 0.0332 / 0.0328) < 0.001
+    odo_fit = lb.wo.integrate(joint[:, 1], joint[:, 2], fit)
+    he = lb.solve_hand_eye(lb.pair_motions(icp, scan_t, joint[:, 0], odo_fit))
+    err_nom = math.hypot(he_nom['p'][0] + 0.035, he_nom['p'][1] - 0.004)
+    err_fit = math.hypot(he['p'][0] + 0.035, he['p'][1] - 0.004)
+    assert err_fit < 0.0006 and err_nom > 2 * err_fit     # 간격 2.5 % 틀리면 위치가 약 1 mm 끌려감
+    assert abs(math.degrees(he['phi']) - 1.5) < 0.15
+
+
+def test_deskew_removes_sweep_bias():
+    """실제 LiDAR처럼 한 바퀴 0.1초 동안 찍으면 yaw가 끌려가고, 휨을 펴면 돌아온다 (찍는 순서도 찾음)."""
+    x_true = lb.se2(-0.035, 0.004, math.radians(1.5))
+    wheels = {'radius_left': 0.033, 'radius_right': 0.033, 'separation': 0.160}
+    for direction in (1, -1):
+        scan_t, scans, angles, odo_t, odo = fake_run(x_true, 0.0, sweep=0.1,
+                                                     direction=direction)
+        joint = wheel_angles(odo_t, odo, wheels)[::5]
+        runs = {d: lb.estimate(scan_t, scans, angles, joint[:, 0], joint, wheels,
+                               lb.se2(-0.032, 0, 0), 10, 'auto', True, d, 0.1)
+                for d in (0, 1, -1)}
+        best = min(runs, key=lambda d: runs[d]['rot'])
+        assert best == direction
+        he0, he = runs[0]['he'], runs[best]['he']
+        assert abs(math.degrees(he0['phi']) - 1.5) > 0.3       # 안 펴면 끌려감
+        assert abs(math.degrees(he['phi']) - 1.5) < 0.1
+        assert abs(he['p'][0] + 0.035) < 0.001 and abs(he['p'][1] - 0.004) < 0.001
+        assert abs(runs[best]['delta'] - 0.05) < 0.005          # 가운데 빔 = 스캔 시각 + 0.05 s

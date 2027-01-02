@@ -141,17 +141,54 @@ def scan_angles(data):
     return np.full(n, info['angle_min']), np.full(n, info['angle_increment'])
 
 
+def deskew_points(r, a0, da, t_ref, period, direction, odo_t, odo, x0, rmin=0.12, rmax=8.0):
+    """
+    한 바퀴 도는 동안 몸이 움직여 휜 스캔을 편다 -> 스캔 가운데 시각 t_ref의 LiDAR 좌표 점 (N x 2).
+
+    실제 LiDAR는 한 바퀴에 period(약 0.1 s)가 걸려, 1 rad/s로 돌면 처음과 끝 빔이 6° 어긋난다
+    (Gazebo LiDAR는 한순간에 찍어 이런 일이 없음). 빔 k의 시각 = t_ref + direction·(k/n - 0.5)·period
+    (n = 한 바퀴 빔 수, direction +1: 각도가 커지는 순서로 찍힘, -1: 반대). 그 시각의 몸 자세를
+    오도메트리로 구해, 빔을 t_ref의 LiDAR 좌표로 옮긴다 (LiDAR 자세는 x0).
+    """
+    r = np.asarray(r, dtype=np.float64)
+    k = np.arange(len(r))
+    n = max(1, int(round(2 * math.pi / abs(da))))
+    ok = np.isfinite(r) & (r > rmin) & (r < rmax)
+    k, r = k[ok], r[ok]
+    a = a0 + da * k
+    p = np.column_stack([r * np.cos(a), r * np.sin(a)])
+    tk = t_ref + direction * (k / n - 0.5) * period
+    pk = odom_at(tk, odo_t, odo)
+    pr = odom_at(np.array([t_ref]), odo_t, odo)[0]
+    # 빔 시각의 몸 좌표 -> 가운데 시각의 몸 좌표
+    q = p @ x0[:2, :2].T + x0[:2, 2]
+    dth = pk[:, 2] - pr[2]
+    c, s = np.cos(dth), np.sin(dth)
+    qb = np.column_stack([c * q[:, 0] - s * q[:, 1], s * q[:, 0] + c * q[:, 1]])
+    cr, sr = math.cos(pr[2]), math.sin(pr[2])
+    dx, dy = pk[:, 0] - pr[0], pk[:, 1] - pr[1]
+    qb += np.column_stack([cr * dx + sr * dy, -sr * dx + cr * dy])
+    # 몸 -> LiDAR
+    return (qb - x0[:2, 2]) @ x0[:2, :2]
+
+
 def scan_icp(scan_t, scans, angles, odo_t, odo, x0, gap=10, step=5, min_points=80,
-             max_rms=0.02):
+             max_rms=0.02, skew=None):
     """
     스캔 gap개 간격(약 1초)마다 LiDAR 움직임 B를 ICP로 구한다.
 
     ICP 초기값은 오도메트리 움직임을 공칭 LiDAR 자세 x0로 옮긴 값 (B ≈ x0⁻¹ A x0).
+    skew = (period, direction, δ)이면 스캔마다 휨을 펴고(deskew_points, 가운데 시각 = 스캔 시각 + δ) 맞춘다.
     돌려주는 값: ([(i, j, B)], 버린 쌍 수)
     """
     pose = odom_at(scan_t, odo_t, odo)
     amin, inc = angles
-    pts = [sm.scan_points(r, a0, da) for r, a0, da in zip(scans, amin, inc)]
+    if skew is None:
+        pts = [sm.scan_points(r, a0, da) for r, a0, da in zip(scans, amin, inc)]
+    else:
+        period, direction, delta = skew
+        pts = [deskew_points(r, a0, da, t + delta, period, direction, odo_t, odo, x0)
+               for r, a0, da, t in zip(scans, amin, inc, scan_t)]
     x0_inv = np.linalg.inv(x0)
     out, bad = [], 0
     for i in range(0, len(scans) - gap, step):
@@ -196,6 +233,71 @@ def find_scan_offset(icp, scan_t, odo_t, odo, span=0.15, step=0.0025):
         shift = 0.0
     best = float(cands[k] + shift * step)
     return best, rotation_mismatch(icp, scan_t, odo_t, odo, 0.0), float(cost[k])
+
+
+def unwrap_wheels(joint):
+    """joint (N x 3: t, φ_L, φ_R) -> 풀린 바퀴 각도 2열 (±π 넘어감 제거)."""
+    out = []
+    for k in (1, 2):
+        phi = np.asarray(joint[:, k], dtype=np.float64)
+        out.append(phi[0] + np.concatenate([[0.0], np.cumsum(wrap(np.diff(phi)))]))
+    return np.column_stack(out)
+
+
+def fit_wheel_rotation(icp, scan_t, odo_t, phi, wheels, offset=0.0):
+    """
+    LiDAR 회전각으로 바퀴 값 맞추기: θ_B = J_L·Δφ_L + J_R·Δφ_R  (J_L = -r_L/b, J_R = r_R/b).
+
+    회전각은 LiDAR가 어디 붙었든 몸과 같으므로, 바퀴 간격 b와 좌우 반지름 비를 LiDAR 회전으로 잴 수 있다
+    (Censi 외 2013, 바퀴·센서 동시 캘리브레이션의 첫 단계). 평균 반지름은 공칭으로 둔다
+    (전진 거리 배율은 LiDAR 위치에 거의 영향이 없음: 1 % 차이 -> 3 cm의 1 % = 0.3 mm).
+    돌려주는 값: (새 바퀴 dict, 맞춘 뒤 회전각 차이 RMS rad)
+    """
+    t = np.asarray(scan_t) + offset
+    pl, pr = np.interp(t, odo_t, phi[:, 0]), np.interp(t, odo_t, phi[:, 1])
+    rows = np.array([[pl[j] - pl[i], pr[j] - pr[i]] for i, j, _ in icp])
+    th_b = np.array([se2_params(b)[2] for _, _, b in icp])
+    j0 = [-wheels['radius_left'] / wheels['separation'],
+          wheels['radius_right'] / wheels['separation']]
+    sol = least_squares(lambda j: rows @ j - th_b, j0, loss='soft_l1', f_scale=0.005)
+    jl, jr = sol.x
+    b = (wheels['radius_left'] + wheels['radius_right']) / (jr - jl)
+    new = {'radius_left': float(-jl * b), 'radius_right': float(jr * b), 'separation': float(b)}
+    return new, float(np.sqrt(np.mean(sol.fun ** 2)))
+
+
+def estimate(scan_t, scans, angles, joint_t, joint, wheels, x0, gap, mode, fit, direction,
+             period, iters=2):
+    """
+    손-눈 한 벌: ICP -> 시각 어긋남 δ -> (바퀴 값) -> (휨 펴고 다시) -> 손-눈.
+
+    mode: 'auto' 또는 δ 숫자 문자열. fit: 바퀴 값 맞춤. direction: 0 = 휨 안 폄, ±1 = 빔 찍는 순서.
+    휨 펴기는 δ와 바퀴 값에 기대므로 iters번 되풀이한다 (보통 한두 번이면 안 바뀜).
+    """
+    phi = unwrap_wheels(joint)
+    odo = wo.integrate(joint[:, 1], joint[:, 2], wheels)
+    w = wheels
+    delta = 0.0 if mode == 'auto' else float(mode)
+    skew = None
+    for _ in range(1 + (iters if direction else 0)):
+        icp, bad = scan_icp(scan_t, scans, angles, joint_t, odo, x0, gap=gap, skew=skew)
+        if len(icp) < 20:
+            break
+        if mode == 'auto':
+            delta = find_scan_offset(icp, scan_t, joint_t, odo)[0]
+        if fit:
+            w, _ = fit_wheel_rotation(icp, scan_t, joint_t, phi, wheels, delta)
+            odo = wo.integrate(joint[:, 1], joint[:, 2], w)
+            if mode == 'auto':
+                delta = find_scan_offset(icp, scan_t, joint_t, odo)[0]
+        skew = (period, direction, delta) if direction else None
+    if len(icp) < 20:
+        return {'he': None, 'delta': delta, 'wheels': w, 'rot': float('inf'),
+                'pairs': len(icp), 'bad': bad}
+    motions = pair_motions(icp, scan_t, joint_t, odo, delta)
+    return {'he': solve_hand_eye(motions), 'delta': delta, 'wheels': w,
+            'rot': rotation_mismatch(icp, scan_t, joint_t, odo, delta),
+            'pairs': len(motions), 'bad': bad}
 
 
 def scan_motions(scan_t, scans, info, odo_t, odo, x0, gap=10, step=5, min_points=80,
@@ -419,6 +521,12 @@ def main():
                          '시뮬레이션이면 캐스터 설계 치수로 계산)')
     ap.add_argument('--scan-offset', default='',
                     help='스캔 시각 + δ = 바퀴 시각 (s). 숫자 또는 auto (기본: 실제 데이터면 auto, 아니면 0)')
+    ap.add_argument('--fit-wheels', action='store_true',
+                    help='LiDAR 회전각으로 바퀴 간격·좌우 반지름 비를 맞춘 뒤 손-눈 (실제 데이터는 기본)')
+    ap.add_argument('--no-fit-wheels', action='store_true', help='실제 데이터에서도 공칭 바퀴 그대로')
+    ap.add_argument('--sweep', choices=['auto', 'none', 'ccw', 'cw'], default='',
+                    help='스캔 휨 펴기: 빔이 각도 +방향(ccw)/-방향(cw)으로 찍힘, none = 안 폄, '
+                         'auto = 셋 다 해보고 회전각이 가장 잘 맞는 것 (기본: 실제 데이터면 auto)')
     ap.add_argument('--gap', type=int, default=10, help='손-눈 비교 간격 (스캔 수, 10 = 약 1초)')
     ap.add_argument('--floor-frames', choices=['all', 'still'], default='all',
                     help='바닥 평면 후보 영상 (still: 서 있을 때만). 어느 쪽이든 믿을 만한 장만 고름')
@@ -448,23 +556,49 @@ def main():
     # 1) 손-눈
     wheels = wo.load_wheels(args.wheels)
     jt = data['joint'][:, 0] + off_w
-    odo = wo.integrate(data['joint'][:, 1], data['joint'][:, 2], wheels)
     yaw0, x0, y0 = lidar_in_level(t_base_lidar0, body)
     scan_t = data['scan_t'] + off_l
-    icp, bad = scan_icp(scan_t, data['scan_r'], scan_angles(data), jt, odo,
-                        se2(x0, y0, yaw0), gap=args.gap)
-    if len(icp) < 20:
-        raise SystemExit(f'ICP가 맞은 쌍이 {len(icp)}개뿐 (버린 쌍 {bad}개): 벽·가구가 보이는 방인가?')
     mode = args.scan_offset or ('auto' if real and not args.time else '0')
+    fit = args.fit_wheels or (real and not args.no_fit_wheels)
+    sweep = args.sweep or ('auto' if real else 'none')
+    period = float(np.median(np.diff(data['scan_t'])))
+    angles = scan_angles(data)
+    x0m = se2(x0, y0, yaw0)
+
+    def run(direction):
+        return estimate(scan_t, data['scan_r'], angles, jt, data['joint'], wheels, x0m,
+                        args.gap, mode, fit, direction, period)
+
+    choices = {'none': [0], 'ccw': [1], 'cw': [-1], 'auto': [0, 1, -1]}[sweep]
+    runs = {d: run(d) for d in choices}
+    names = {0: '펴지 않음', 1: '각도 +방향', -1: '각도 -방향'}
+    if len(runs) > 1:
+        print(f'[0] 스캔 휨 펴기 (한 바퀴 {period * 1000:.0f} ms 동안 몸이 움직인 만큼)')
+        print('      빔 찍는 순서 | 회전각 차이 RMS ° | δ ms | 잔차 mm | yaw ° | x mm | y mm')
+        for d, r in runs.items():
+            h = r['he']
+            if h is None:
+                print(f'      {names[d]:10s} | ICP가 맞은 쌍 {r["pairs"]}개뿐')
+                continue
+            print(f'      {names[d]:10s} | {math.degrees(r["rot"]):7.3f} | '
+                  f'{r["delta"] * 1000:+6.1f} | {h["rms_mm"]:5.2f} | '
+                  f'{math.degrees(h["phi"]):+6.3f} | {h["p"][0] * 1000:+6.1f} | '
+                  f'{h["p"][1] * 1000:+5.1f}')
+    best = min(runs, key=lambda d: runs[d]['rot'])
+    r = runs[best]
+    he, delta, wheels_used, used, bad = r['he'], r['delta'], r['wheels'], r['pairs'], r['bad']
+    if len(runs) > 1:
+        print(f'    -> 회전각이 가장 잘 맞는 \'{names[best]}\'을 쓴다')
+    if used < 20:
+        raise SystemExit(f'ICP가 맞은 쌍이 {used}개뿐 (버린 쌍 {bad}개): 벽·가구가 보이는 방인가?')
     if mode == 'auto':
-        delta, rms0, rms1 = find_scan_offset(icp, scan_t, jt, odo)
-        print(f'[0] 스캔-바퀴 시각 어긋남 δ = {delta * 1000:+.1f} ms '
-              f'(회전각 차이 RMS {math.degrees(rms0):.3f}° -> {math.degrees(rms1):.3f}°)')
-    else:
-        delta = float(mode)
-    motions = pair_motions(icp, scan_t, jt, odo, delta)
-    used = len(motions)
-    he = solve_hand_eye(motions)
+        print(f'    스캔-바퀴 시각 어긋남 δ = {delta * 1000:+.1f} ms (스캔 가운데 기준)')
+    if fit:
+        ds = (wheels_used['separation'] / wheels['separation'] - 1) * 100
+        ratio = wheels_used['radius_right'] / wheels_used['radius_left']
+        print(f'    바퀴 값 (LiDAR 회전각으로): 간격 {wheels["separation"] * 1000:.1f} -> '
+              f'{wheels_used["separation"] * 1000:.1f} mm ({ds:+.2f} %), 반지름 비 R/L '
+              f'{ratio:.4f} (평균 반지름은 공칭)')
     print(f'[1] 손-눈 (스캔 {args.gap}개 간격 쌍 {used}개, ICP 실패로 뺀 쌍 {bad}개)')
     phi_d, sphi_d = math.degrees(he['phi']), math.degrees(he['std_phi'])
     (px, py), (spx, spy) = [v * 1000 for v in he['p']], [v * 1000 for v in he['std_p']]
@@ -477,7 +611,8 @@ def main():
     he_entry = {'yaw_deg': math.degrees(he['phi']), 'x_mm': he['p'][0] * 1000,
                 'y_mm': he['p'][1] * 1000, 'std_yaw_deg': math.degrees(he['std_phi']),
                 'std_x_mm': he['std_p'][0] * 1000, 'std_y_mm': he['std_p'][1] * 1000,
-                'pairs': used, 'rms_mm': he['rms_mm'], 'scan_offset_s': delta}
+                'pairs': used, 'rms_mm': he['rms_mm'], 'scan_offset_s': delta,
+                'wheels': wheels_used, 'sweep': names[best]}
     out = args.out or os.path.splitext(args.data)[0] + '_lidar_base.yaml'
 
     if not args.lidar_cam:
@@ -514,6 +649,7 @@ def main():
     k = np.array(meta['K']).reshape(3, 3)
     n_b, _ = floor_in_base(body)
     n_guess = (t_base_color0 @ t_color_depth)[:3, :3].T @ n_b
+    odo = wo.integrate(data['joint'][:, 1], data['joint'][:, 2], wheels_used)
     kinds = frame_kinds(data['depth_t'], jt, odo)
     fits, fit_kinds = [], []
     for depth, kind in zip(data['depth'], kinds):
